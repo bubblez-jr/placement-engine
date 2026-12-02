@@ -10,10 +10,14 @@ import { IS_DEMO_BUILD, NotAllowed, PageHeader, Section } from '../bits'
 import { ExportStatus, useExporter } from '../exports'
 import { useUser } from '../../auth/session'
 import { check as permission } from '../../engine/permissions'
+import { useSession } from '../../auth/session'
 
 export function AuditLog() {
   const { data, verify, tamper, undoTamper, resetDemo } = useApp()
   const user = useUser()
+  const { auth } = useSession()
+  // The tamper demonstration and the reset exist only in the demo.
+  const demo = auth.kind === 'demo'
   const { go } = useNav()
   const canTamper = permission(user, 'run_tamper_demo')
   const canReset = permission(user, 'reset_demo')
@@ -119,71 +123,75 @@ export function AuditLog() {
         </div>
       </Section>
 
-      <Section title="Demonstrate tamper detection">
-        <p className="mb-3 max-w-3xl text-muted">
-          For demos only. This edits the officer’s reason on record #1 without resealing it, the way someone might change a record after a complaint. Then check
-          the seals.
-        </p>
-        {!canTamper.ok && <NotAllowed reason={canTamper.reason} className="mb-3" />}
-        <div className="flex flex-wrap gap-2">
-          {!data.tamperBackup ? (
-            <button
-              id="tamper"
-              className="btn"
-              disabled={data.chain.length === 0 || !canTamper.ok}
-              onClick={() => {
-                tamper()
-                setCheck(null)
-              }}
-            >
-              Edit record #1 behind the system’s back
-            </button>
-          ) : (
-            <button
-              id="untamper"
-              className="btn"
-              disabled={!canTamper.ok}
-              onClick={() => {
-                undoTamper()
-                setCheck(null)
-              }}
-            >
-              Put record #1 back
-            </button>
-          )}
-          <button className="btn" onClick={run} disabled={data.chain.length === 0}>
-            Check every seal
-          </button>
-        </div>
-      </Section>
-
-      <Section title="Reset the demo">
-        <p className="mb-3 text-muted">Clears every search and decision in this browser and reloads the example data.</p>
-        {!canReset.ok && <NotAllowed reason={`${canReset.reason} In the demo, sign in as the administrator to reset.`} className="mb-3" />}
-        {!resetArmed ? (
-          <button id="reset" className="btn" disabled={!canReset.ok} onClick={() => setResetArmed(true)}>
-            Reset demo data
-          </button>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-bad">This deletes all demo decisions.</span>
-            <button
-              className="btn"
-              style={{ borderColor: 'var(--bad)', color: 'var(--bad)' }}
-              onClick={async () => {
-                await resetDemo()
-                setResetArmed(false)
-                setCheck(null)
-              }}
-            >
-              Yes, reset
-            </button>
-            <button className="btn" onClick={() => setResetArmed(false)}>
-              Keep the data
+      {demo && (
+        <Section title="Demonstrate tamper detection">
+          <p className="mb-3 max-w-3xl text-muted">
+            For demos only. This edits the officer’s reason on record #1 without resealing it, the way someone might change a record after a complaint. Then
+            check the seals.
+          </p>
+          {!canTamper.ok && <NotAllowed reason={canTamper.reason} className="mb-3" />}
+          <div className="flex flex-wrap gap-2">
+            {!data.tamperBackup ? (
+              <button
+                id="tamper"
+                className="btn"
+                disabled={data.chain.length === 0 || !canTamper.ok}
+                onClick={() => {
+                  tamper()
+                  setCheck(null)
+                }}
+              >
+                Edit record #1 behind the system’s back
+              </button>
+            ) : (
+              <button
+                id="untamper"
+                className="btn"
+                disabled={!canTamper.ok}
+                onClick={() => {
+                  undoTamper()
+                  setCheck(null)
+                }}
+              >
+                Put record #1 back
+              </button>
+            )}
+            <button className="btn" onClick={run} disabled={data.chain.length === 0}>
+              Check every seal
             </button>
           </div>
-        )}
-      </Section>
+        </Section>
+      )}
+
+      {demo && (
+        <Section title="Reset the demo">
+          <p className="mb-3 text-muted">Clears every search and decision in this browser and reloads the example data.</p>
+          {!canReset.ok && <NotAllowed reason={`${canReset.reason} In the demo, sign in as the administrator to reset.`} className="mb-3" />}
+          {!resetArmed ? (
+            <button id="reset" className="btn" disabled={!canReset.ok} onClick={() => setResetArmed(true)}>
+              Reset demo data
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-bad">This deletes all demo decisions.</span>
+              <button
+                className="btn"
+                style={{ borderColor: 'var(--bad)', color: 'var(--bad)' }}
+                onClick={async () => {
+                  await resetDemo()
+                  setResetArmed(false)
+                  setCheck(null)
+                }}
+              >
+                Yes, reset
+              </button>
+              <button className="btn" onClick={() => setResetArmed(false)}>
+                Keep the data
+              </button>
+            </div>
+          )}
+        </Section>
+      )}
     </div>
   )
 }

@@ -71,9 +71,9 @@ export function Properties() {
   const [result, setResult] = useState<{ ok: boolean; title: string; lines: string[]; warnings: string[] } | null>(null)
   const todayDate = parseDate(today)
 
-  function runImport() {
+  async function runImport() {
     try {
-      const r = importProperties({ text: csv, mode })
+      const r = await importProperties({ text: csv, mode })
       const n = (k: string[], word: string) => (k.length ? `${k.length} ${word}` : '')
       setResult({
         ok: true,
@@ -143,7 +143,7 @@ export function Properties() {
                         {age < 24 ? `${Math.max(1, Math.round(age))} h ago` : `${Math.round(age / 24)} days ago`}
                       </span>
                       {canConfirm.ok && (
-                        <button className="btn-quiet btn ml-1 text-xs" onClick={() => confirmAvailability(p.id)}>
+                        <button className="btn-quiet btn ml-1 text-xs" onClick={() => void confirmAvailability(p.id).catch(() => undefined)}>
                           Confirm now<span className="sr-only"> availability of {p.label}</span>
                         </button>
                       )}

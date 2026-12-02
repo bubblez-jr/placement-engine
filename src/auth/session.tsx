@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 import type { StaffUser } from '../engine/types'
 import { DemoAuth, type AuthProvider } from './provider'
 
-interface SessionApi {
+export interface SessionApi {
   user: StaffUser | null
   auth: AuthProvider
   signIn: (userId: string) => void
@@ -10,6 +10,9 @@ interface SessionApi {
 }
 
 const Ctx = createContext<SessionApi | null>(null)
+
+/** Hosted mode provides the session itself (src/hosted/HostedApp.tsx); screens read it the same way. */
+export const SessionContext = Ctx
 
 export function SessionProvider({ children, auth = DemoAuth }: { children: ReactNode; auth?: AuthProvider }) {
   const [user, setUser] = useState<StaffUser | null>(() => auth.currentUser())

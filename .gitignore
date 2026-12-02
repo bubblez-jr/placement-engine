@@ -8,3 +8,4 @@ dist-demo
 screenshots/
 .DS_Store
 *.tsbuildinfo
+dist-hosted

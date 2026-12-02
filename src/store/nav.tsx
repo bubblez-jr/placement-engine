@@ -17,8 +17,10 @@ export type Route =
   | { view: 'properties' }
   | { view: 'tasks' }
   | { view: 'approvals' }
+  /** Hosted mode: the council's staff (administrators) */
+  | { view: 'staff' }
 
-const TOP: Route['view'][] = ['home', 'new', 'tasks', 'approvals', 'audit', 'rules', 'properties']
+const TOP: Route['view'][] = ['home', 'new', 'tasks', 'approvals', 'audit', 'rules', 'properties', 'staff']
 
 function fromHash(): Route {
   const h = window.location.hash.replace(/^#/, '')

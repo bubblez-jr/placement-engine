@@ -3,12 +3,15 @@ import { STAFF, staffById } from '../data/staff'
 
 /**
  * How the app learns who is signed in. Today there is one implementation,
- * DemoAuth: pick a synthetic person, no password. The hosted pilot adds an
- * implementation backed by the council's single sign-on with MFA; nothing
- * else in the app needs to change.
+ * DemoAuth: pick a synthetic person, no password. Hosted mode (src/hosted/)
+ * signs in with Supabase Auth and two-step verification and provides the same
+ * session to the screens; council single sign-on is a later step.
  */
 export interface AuthProvider {
-  readonly kind: 'demo' | 'sso'
+  /** 'demo': the labelled demo sign-in. 'hosted': Supabase Auth with two-step verification (src/hosted/). */
+  readonly kind: 'demo' | 'hosted'
+  /** Hosted mode: the signed-in person's council, from the server */
+  readonly council?: { name: string; synthetic: boolean }
   /** Plain words for the sign-in screen about what this sign-in does and does not prove */
   readonly disclaimer: string
   directory(): StaffUser[]

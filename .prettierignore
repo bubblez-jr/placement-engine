@@ -4,3 +4,4 @@ node_modules
 screenshots
 package-lock.json
 tests/fixtures/*.json
+api/_lib/hosted.bundle.js

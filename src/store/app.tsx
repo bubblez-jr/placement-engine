@@ -54,7 +54,7 @@ export interface SearchLinks {
 
 type Sealed = Promise<ChainRecord<PlacementEvent>>
 
-interface AppApi {
+export interface AppApi {
   data: AppData
   ready: boolean
   /**
@@ -91,8 +91,8 @@ interface AppApi {
   /** Seal the export record, then hand back what to deliver */
   exportRecords: (req: ExportRequest) => Promise<{ content: string | null; fileName: string; seq: number }>
   /** Import a property list from CSV text: all or nothing, with row numbers for every problem */
-  importProperties: (input: { text: string; mode: 'add' | 'replace' }) => Omit<PropertyImportResult, 'data'>
-  confirmAvailability: (propertyId: string) => void
+  importProperties: (input: { text: string; mode: 'add' | 'replace' }) => Promise<Omit<PropertyImportResult, 'data'>>
+  confirmAvailability: (propertyId: string) => Promise<void>
   verify: () => Promise<ChainCheck>
   tamper: () => void
   undoTamper: () => void
@@ -100,6 +100,9 @@ interface AppApi {
 }
 
 const Ctx = createContext<AppApi | null>(null)
+
+/** Hosted mode provides the same API from the server (src/hosted/store.tsx); screens do not know which mode they are in. */
+export const AppContext = Ctx
 
 /**
  * Journey times for officers' searches. The hosted site asks its own server
@@ -251,12 +254,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         commit(next)
         return { content, fileName, seq: record.seq }
       },
-      importProperties(input) {
+      async importProperties(input) {
         const { data: next, ...summary } = cmdImportProperties(current(), ctx(), input)
         commit(next)
         return summary
       },
-      confirmAvailability: pid => commit(cmdConfirmAvailability(current(), ctx(), pid)),
+      async confirmAvailability(pid) {
+        commit(cmdConfirmAvailability(current(), ctx(), pid))
+      },
       verify: () => verifyChain(current().chain),
       tamper: () => commit(cmdTamper(current(), ctx())),
       undoTamper: () => commit(cmdUndoTamper(current(), ctx())),
