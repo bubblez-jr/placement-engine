@@ -1,4 +1,4 @@
-import { formatShortDate, formatUkTimeOn, ukDate } from './dates'
+import { addDays, formatShortDate, formatUkTimeOn, ukDate } from './dates'
 import type { Placement } from './placement'
 import type { IsoDate, IsoDateTime, Property, UnitType } from './types'
 
@@ -156,14 +156,8 @@ export function freeUnitsOn(
   night: IsoDate,
 ): { free: number; units: number; taken: OccupiedPeriod[] } {
   const units = unitsOf(property)
-  const taken = conflictsFor(periods, property.id, night, addOneNight(night))
+  const taken = conflictsFor(periods, property.id, night, addDays(night, 1))
   return { free: Math.max(0, units - taken.length), units, taken }
-}
-
-function addOneNight(d: IsoDate): IsoDate {
-  const x = new Date(`${d}T00:00:00Z`)
-  x.setUTCDate(x.getUTCDate() + 1)
-  return x.toISOString().slice(0, 10)
 }
 
 function rangeText(r: NightRange): string {

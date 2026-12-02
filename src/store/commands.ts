@@ -339,7 +339,7 @@ export async function cmdTransition(
   const source = input.action === 'check_in' && p.transferFrom ? (placementsFrom(d.chain, ctx.now).find(x => x.seq === p.transferFrom!.seq) ?? null) : null
   const issues = [
     ...validateTransition(p, input, ctx.now),
-    ...(source && issuesFree(input) ? validateTransferMoveIn(source, (input.checkedInOn ?? '').trim()) : []),
+    ...(source && hasRealMoveInDate(input) ? validateTransferMoveIn(source, (input.checkedInOn ?? '').trim()) : []),
   ]
   if (issues.length) throw new ValidationError(issues)
   const details = transitionDetails(input)
@@ -367,7 +367,7 @@ export async function cmdTransition(
 }
 
 /** The transfer check needs a real move-in date; a missing one is already reported by the step's own rules. */
-function issuesFree(input: TransitionInput): boolean {
+function hasRealMoveInDate(input: TransitionInput): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test((input.checkedInOn ?? '').trim())
 }
 
