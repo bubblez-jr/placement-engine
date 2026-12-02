@@ -1,0 +1,182 @@
+import type { JWTVerifyGetKey } from 'jose'
+import { ukDate } from '../src/engine/dates'
+import { assertCan } from '../src/engine/permissions'
+import type { CommandCtx } from '../src/store/commands'
+import type { TravelProvider } from '../src/travel/provider'
+import { AuthError, bearer, remoteKeys, verifyAccessToken } from './auth'
+import { readConfig, type Env, type HostedConfig } from './config'
+import { asAnchor, asCaller, createDb, type Db } from './db'
+import { ApiError, toErrorBody, type ErrorBody } from './errors'
+import { routeFor, type RouteCtx } from './routes'
+import { supabaseStaffAdmin, type StaffAdmin } from './staff'
+import { councilRow, loadCouncil, memberRow, persistChange, staffUser, type HostedState } from './state'
+import { serverTravelProvider } from './travel'
+
+// The hosted API as one function of a Request. api/v1.ts wires it to Vercel;
+// the tests and the local stack call it directly. Order of checks: is hosted
+// mode configured; is the route known; is the token genuine; is the caller an
+// active member who completed two-step verification; may their role do this.
+// Only then is anything read, under the caller's identity.
+//
+// Logging: the route, the status, an outcome code and timings. Never a body,
+// a token, a name or a case detail.
+
+export interface Deps {
+  config: HostedConfig
+  db: Db
+  keys: JWTVerifyGetKey
+  travel: TravelProvider
+  staffAdmin: StaffAdmin
+  now: () => Date
+  log: (event: string, fields: Record<string, string | number | boolean>) => void
+  newSearchId?: () => string
+}
+
+export const MAX_BODY_BYTES = 4_000_000
+
+let live: { env: string; deps: Deps } | null = null
+/** Dependencies from the environment, built once per function instance. Null when hosted mode is not configured. */
+export function liveDeps(env: Env): Deps | { missing: string[] } {
+  const r = readConfig(env)
+  if (!r.ok) return { missing: r.missing }
+  const key = JSON.stringify(r.config)
+  if (live?.env === key) return live.deps
+  const deps: Deps = {
+    config: r.config,
+    db: createDb(r.config.databaseUrl),
+    keys: remoteKeys(r.config.jwksUrl),
+    travel: serverTravelProvider(env),
+    staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
+    now: () => new Date(),
+    log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),
+  }
+  live = { env: key, deps }
+  return deps
+}
+
+const HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: HEADERS })
+
+function searchIdFactory(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6))
+  return `S-${Date.now().toString(36).toUpperCase()}-${[...bytes]
+    .map(b => b.toString(36).padStart(2, '0'))
+    .join('')
+    .slice(0, 8)
+    .toUpperCase()}`
+}
+
+async function readBody(req: Request): Promise<Record<string, unknown>> {
+  const declared = Number(req.headers.get('content-length') ?? '0')
+  if (declared > MAX_BODY_BYTES) throw new ApiError(413, 'too_large', 'That is too large to send in one go.')
+  const text = await req.text()
+  if (text.length > MAX_BODY_BYTES) throw new ApiError(413, 'too_large', 'That is too large to send in one go.')
+  if (!text) return {}
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    throw new ApiError(400, 'bad_request', 'The request was not valid JSON.')
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ApiError(400, 'bad_request', 'The request must be a JSON object.')
+  return v as Record<string, unknown>
+}
+
+export function stateView(council: { id: string; name: string; synthetic: boolean }, revision: number, data: HostedState['data']): HostedState {
+  return { revision, council: { id: council.id, name: council.name, synthetic: council.synthetic }, data }
+}
+
+/** Handle one API request. `deps` is null when hosted mode is not configured. */
+export async function handleApi(req: Request, deps: Deps | { missing: string[] }): Promise<Response> {
+  const started = Date.now()
+  const url = new URL(req.url, 'http://local')
+  const op = url.searchParams.get('op')
+  const done = (status: number, body: unknown, code: string) => {
+    if ('log' in deps) deps.log('api', { op: op ?? '', status, code, ms: Date.now() - started })
+    return json(status, body)
+  }
+  if (!('config' in deps))
+    return done(503, { ok: false, code: 'not_configured', message: 'Hosted mode is not set up on this deployment.' } satisfies ErrorBody, 'not_configured')
+
+  // The daily anchor: Vercel cron, authenticated by its own secret, not a member's token.
+  if (op === 'anchor') {
+    const secret = deps.config.cronSecret
+    if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`)
+      return done(401, { ok: false, code: 'invalid_token', message: 'Not allowed.' } satisfies ErrorBody, 'invalid_token')
+    try {
+      const n = await asAnchor(deps.db)
+      return done(200, { ok: true, anchored: n }, 'ok')
+    } catch (e) {
+      const { status, body } = toErrorBody(e)
+      return done(status, body, body.code)
+    }
+  }
+
+  const route = routeFor(op)
+  if (!route) return done(404, { ok: false, code: 'unknown_route', message: 'No such operation.' } satisfies ErrorBody, 'unknown_route')
+  if (req.method !== route.method)
+    return done(405, { ok: false, code: 'method_not_allowed', message: `Use ${route.method}.` } satisfies ErrorBody, 'method_not_allowed')
+
+  let revisionSeen: number | null = null
+  let basis: number | null = null
+  try {
+    const body = route.method === 'POST' ? await readBody(req) : {}
+    basis = Number.isInteger(body.basis) ? (body.basis as number) : null
+    const input = route.method === 'POST' ? ((body.input && typeof body.input === 'object' ? body.input : {}) as Record<string, unknown>) : {}
+
+    const verified = await verifyAccessToken(bearer(req), {
+      keys: deps.keys,
+      issuer: deps.config.issuer,
+      audience: deps.config.audience,
+      currentDate: deps.now(),
+    })
+    if (verified.aal !== 'aal2' && !deps.config.allowNoMfa) throw new AuthError('mfa_required', 'Finish signing in with your authenticator app code.')
+
+    const out = await asCaller(deps.db, { claims: verified.claims, write: route.write }, async tx => {
+      // Council and role come from the membership table, as row-level security lets the caller see it.
+      const me = await memberRow(tx, verified.userId)
+      if (!me && verified.aal !== 'aal2') throw new AuthError('mfa_required', 'Finish signing in with your authenticator app code.')
+      if (!me)
+        throw new AuthError('not_member', 'Your account does not give you access to a council here, or it has been switched off. Ask your administrator.')
+      if (verified.aal !== 'aal2' && !me.mfaExempt) throw new AuthError('mfa_required', 'Finish signing in with your authenticator app code.')
+      const user = staffUser(me)
+      if (route.permission) assertCan(user, route.permission)
+      if (route.write) {
+        const locked = await tx.query<{ c: string }>('select placement.lock_council() as c')
+        if (locked.rows[0]?.c !== me.councilId) throw new AuthError('not_member', 'Your account does not give you access to this council.')
+      }
+      const council = await councilRow(tx, me.councilId)
+      if (!council) throw new AuthError('not_member', 'Your account does not give you access to a council here.')
+      revisionSeen = council.revision
+
+      if (op === 'session')
+        return {
+          status: 200,
+          payload: { ok: true, ...((await route.run({ tx, council, me } as RouteCtx, input)).result as object), idleMinutes: deps.config.idleMinutes },
+        }
+      if (op === 'state') {
+        const known = Number(url.searchParams.get('known') ?? '-1')
+        if (known === council.revision) return { status: 200, payload: { ok: true, unchanged: true, revision: council.revision } }
+        const data = await loadCouncil(tx, council)
+        return { status: 200, payload: { ok: true, state: stateView(council, council.revision, data) } }
+      }
+
+      const now = deps.now().toISOString()
+      const ctx: CommandCtx = { user, now, today: ukDate(now), liveData: !council.synthetic || undefined }
+      const data = await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) })
+      const rc: RouteCtx = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory }
+      const result = await route.run(rc, input)
+      if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } }
+      await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange })
+      const revision = council.revision + 1
+      return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } }
+    })
+    return done(out.status, out.payload, 'ok')
+  } catch (e) {
+    const { status, body } = toErrorBody(e)
+    // Refused because the facts changed since the screen was loaded: say so, so the screen reloads.
+    if (basis !== null && revisionSeen !== null && revisionSeen > basis && ['invalid', 'taken', 'refused', 'conflict', 'stale'].includes(body.code))
+      body.stale = true
+    return done(status, body, body.code)
+  }
+}
