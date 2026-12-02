@@ -6,6 +6,7 @@ import type {
   EmergencyRecord,
   EventFact,
   ExceptionKind,
+  FollowsLink,
   IsoDate,
   IsoDateTime,
   Issue,
@@ -14,6 +15,7 @@ import type {
   OfferMethod,
   PersonRef,
   PlacementAction,
+  PlacementLink,
   PlacementState,
   Property,
   TransitionDetails,
@@ -114,6 +116,10 @@ export interface PlacementBase {
   moveOnPlan?: MoveOnPlan
   /** Sealed before phase 2: the hold and terms are read under the default policy */
   legacy: boolean
+  /** A move: the placement this one replaces (sealed in the decision's terms) */
+  transferFrom?: PlacementLink
+  /** The placement for the same case that ended before this decision (sealed in its terms) */
+  follows?: FollowsLink
 }
 
 export interface StepRecord {
@@ -163,6 +169,8 @@ export interface Placement extends PlacementBase {
   movedOutOn?: IsoDate
   /** The room or unit reference the provider gave when it confirmed, if any */
   unitReference?: string
+  /** Closed by a transfer: where the household moved to, and when */
+  transferredTo?: { seq: number; rowHash: string; propertyLabel: string; on: IsoDate; recordSeq: number }
   refusal?: ByWhom & { reason: string }
   cancellation?: ByWhom & { reason: string; byRejection: boolean }
 }
@@ -223,6 +231,7 @@ export function foldPlacement(base: PlacementBase, events: EventFact[], now: Iso
       if (d.action === 'confirm_provider' && d.unitReference) p.unitReference = d.unitReference
       if (d.action === 'check_in') p.checkedInOn = d.checkedInOn
       if (d.action === 'move_out') p.movedOutOn = d.movedOutOn
+      if (d.action === 'move_out' && d.transferredTo) p.transferredTo = { ...d.transferredTo, on: d.movedOutOn, recordSeq: e.seq }
       if (d.action === 'refuse') p.refusal = { seq: e.seq, at: e.at, actor: e.actor, reason: d.householdReason }
       if (d.action === 'cancel') p.cancellation = { seq: e.seq, at: e.at, actor: e.actor, reason: d.reason, byRejection: false }
     } else if (b.type === 'stay_extended') {

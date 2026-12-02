@@ -28,6 +28,8 @@ interface Spec {
   unitType?: UnitType
   bedrooms: number
   maxOccupants?: number
+  /** Identical rooms or flats this row stands for (absent: one) */
+  units?: number
   floor?: number
   lift?: boolean
   stepFree?: boolean
@@ -104,7 +106,7 @@ const SPECS: Spec[] = [
   },
   {
     id: 'P04',
-    label: 'Atlas Lodge, room 3',
+    label: 'Atlas Lodge, family rooms',
     street: 'Atlas Lodge (B&B), Romney Road',
     postcode: 'E15 0XE',
     lat: 51.544,
@@ -115,6 +117,8 @@ const SPECS: Spec[] = [
     unitType: 'bnb',
     bedrooms: 2,
     maxOccupants: 5,
+    // Three identical family rooms: the seeded B&B family has one of them.
+    units: 3,
     isHmo: true,
     grade: 'C',
     nightly: 85,
@@ -541,6 +545,7 @@ export function seedProperties(today: string, now: string): Property[] {
       selfContained: unitType !== 'bnb' && unitType !== 'annex_shared',
       bedrooms: s.bedrooms,
       maxOccupants: s.maxOccupants ?? s.bedrooms * 2,
+      ...(s.units ? { units: s.units } : {}),
       floor: s.floor ?? 0,
       lift: s.lift ?? false,
       stepFree: s.stepFree ?? false,

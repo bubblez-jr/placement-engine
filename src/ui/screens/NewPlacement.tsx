@@ -6,7 +6,9 @@ import { SCENARIOS } from '../../data/households'
 import { AREAS, PLACES, PLACE_KIND_LABEL } from '../../data/places'
 import { ACCESS_NEED_LABEL, ACCESS_QUESTIONS, HOUSEHOLD_SUBJECT, requiredAccessSubjects, subjectLabel } from '../../engine/access'
 import { bedroomNeed } from '../../engine/bedrooms'
-import { formatDateTime, toIsoDate } from '../../engine/dates'
+import { formatDateTime, ukDate } from '../../engine/dates'
+import { decisionRecords } from '../../audit/records'
+import { SearchLinkNote } from '../placement'
 import { check } from '../../engine/permissions'
 import { CASE_REF_MAX, MAX_STAY_NIGHTS, validateHousehold, ValidationError } from '../../engine/validate'
 import type { AccessAssessment, AccessQuestion, Household, Issue, Person, PriorityFlag, YesNo } from '../../engine/types'
@@ -61,19 +63,48 @@ function pruneAssessments(h: Household): Household {
   }
 }
 
-export function NewPlacement({ scenarioId, fromSearchId }: { scenarioId?: string; fromSearchId?: string }) {
-  const { search, getSearch, openCases } = useApp()
+export function NewPlacement({
+  scenarioId,
+  fromSearchId,
+  transferFrom,
+  follows,
+}: {
+  scenarioId?: string
+  fromSearchId?: string
+  transferFrom?: number
+  follows?: number
+}) {
+  const { search, getSearch, openCases: allOpenCases, data } = useApp()
   const user = useUser()
   const { go } = useNav()
-  const today = toIsoDate(new Date())
+  const today = ukDate(new Date().toISOString())
+  // A linked search: a move from a live placement, or a new search after an
+  // offer ended. Editing a linked search keeps its links.
+  const earlier = fromSearchId ? getSearch(fromSearchId) : undefined
+  const links = {
+    transferFrom: transferFrom ?? earlier?.transferFrom?.seq,
+    follows: follows ?? earlier?.follows?.seq,
+  }
+  const linkedRec = (seq?: number) => (seq === undefined ? undefined : decisionRecords(data.chain).find(r => r.seq === seq))
+  const linkSource = linkedRec(links.transferFrom) ?? linkedRec(links.follows)
+  const linked = links.transferFrom !== undefined || links.follows !== undefined
+  // The placement a move replaces is expected to be live: not a duplicate.
+  const openCases = useMemo(
+    () => allOpenCases.filter(o => !(links.transferFrom !== undefined && o.kind === 'placement' && o.seq === links.transferFrom)),
+    [allOpenCases, links.transferFrom],
+  )
   const initial = useMemo(() => {
-    if (fromSearchId) {
-      const s = getSearch(fromSearchId)
-      if (s) return { ...structuredClone(s.household), accessAssessments: s.household.accessAssessments ?? [] }
+    if (earlier) return { ...structuredClone(earlier.household), accessAssessments: earlier.household.accessAssessments ?? [] }
+    if (linkSource) {
+      // Filled in from the sealed household for the officer to review and update; never searched by itself.
+      const { importedFrom: _imported, ...h } = structuredClone(linkSource.snapshot.search.household)
+      void _imported
+      return { ...h, needFrom: h.needFrom > today ? h.needFrom : today, accessAssessments: h.accessAssessments ?? [] }
     }
     const sc = SCENARIOS.find(s => s.id === scenarioId)
     return sc ? sc.household(today) : blankHousehold(today)
-  }, [scenarioId, fromSearchId, getSearch, today])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scenarioId, fromSearchId, transferFrom, follows, today])
   const [h, setH] = useState<Household>(initial)
   const [imported, setImported] = useState<ImportedReport | null>(null)
   const [busy, setBusy] = useState(false)
@@ -117,7 +148,7 @@ export function NewPlacement({ scenarioId, fromSearchId }: { scenarioId?: string
     }
     setBusy(true)
     try {
-      const r = await search(h)
+      const r = await search(h, links)
       go({ view: 'results', searchId: r.id })
     } catch (err) {
       if (err instanceof ValidationError) {
@@ -134,16 +165,22 @@ export function NewPlacement({ scenarioId, fromSearchId }: { scenarioId?: string
 
   return (
     <form className="grid gap-5" onSubmit={submit} noValidate aria-describedby={scenario ? 'scenario-summary' : undefined}>
-      <PageHeader eyebrow="New placement" title={scenario ? scenario.title : 'Household needs'}>
+      <PageHeader
+        eyebrow={links.transferFrom !== undefined ? 'Find a move' : links.follows !== undefined ? 'Search again' : 'New placement'}
+        title={linked ? `Case ${h.caseRef}` : scenario ? scenario.title : 'Household needs'}
+      >
         <span id="scenario-summary">
-          {scenario
-            ? `${scenario.summary} This is an invented example household. Change anything below, then find placements.`
-            : 'Record what the placement has to work for. Only pseudonymous details: the case system holds names and contact details.'}
+          {linked
+            ? 'The details are filled in from the sealed record. Check and update them (the date needed, the stay, the places that matter), then find placements.'
+            : scenario
+              ? `${scenario.summary} This is an invented example household. Change anything below, then find placements.`
+              : 'Record what the placement has to work for. Only pseudonymous details: the case system holds names and contact details.'}
         </span>
       </PageHeader>
 
       {!allowed.ok && <NotAllowed reason={allowed.reason} className="callout" />}
-      <div>
+      {linked && <SearchLinkNote transferFrom={links.transferFrom} follows={links.follows} />}
+      <div hidden={linked}>
         <ImportHousehold
           onImported={(household, report) => {
             setH(household)
@@ -162,12 +199,18 @@ export function NewPlacement({ scenarioId, fromSearchId }: { scenarioId?: string
 
       <Section title="Case">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field id="caseRef" label="Case reference" hint={`From the case system, up to ${CASE_REF_MAX} characters`} issues={issues}>
+          <Field
+            id="caseRef"
+            label="Case reference"
+            hint={linked ? 'Kept from the linked placement' : `From the case system, up to ${CASE_REF_MAX} characters`}
+            issues={issues}
+          >
             <input
               {...fieldA11y('caseRef', issues, 'caseRef-hint')}
               className="input"
               value={h.caseRef}
               autoComplete="off"
+              readOnly={linked}
               onChange={e => set({ caseRef: e.target.value })}
             />
           </Field>

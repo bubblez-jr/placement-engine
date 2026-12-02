@@ -27,8 +27,10 @@ import {
   MoveOnPlanView,
   OutOfHours,
   PlacementActions,
+  MovePanel,
   PlacementHistory,
   PlannedStay,
+  SearchLinkNote,
   SharedStayCounter,
   StateChip,
   Stepper,
@@ -253,6 +255,8 @@ Contact: ${by.name}, ${ruleset.councilName}`
         </p>
       )}
 
+      {(placement?.transferFrom || placement?.follows) && <SearchLinkNote transferFrom={placement.transferFrom} follows={placement.follows} />}
+
       {placement && (
         <Section
           title="Placement"
@@ -278,6 +282,7 @@ Contact: ${by.name}, ${ruleset.councilName}`
               <PlacementActions p={placement} />
             </div>
             <OutOfHours p={placement} />
+            <MovePanel p={placement} />
             <div>
               <ExtendStay p={placement} />
             </div>

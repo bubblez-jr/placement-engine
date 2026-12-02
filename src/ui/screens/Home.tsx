@@ -5,6 +5,7 @@ import { formatDateTime, parseDate, ukDate } from '../../engine/dates'
 import { requiredCompliance } from '../../engine/gates'
 import { check } from '../../engine/permissions'
 import { isMine, taskCounts } from '../../engine/tasks'
+import { freeUnitsOn } from '../../engine/occupancy'
 import { approvalPending } from '../../engine/placement'
 import { decisionRecords, deciderOf } from '../../audit/records'
 import { useUser } from '../../auth/session'
@@ -42,7 +43,8 @@ export function Home() {
   const myCounts = taskCounts(mine)
   const canApprove = check(user, 'approve_exception').ok
   const waiting = useApprovalQueue().filter(x => approvalPending(x.a, x.p))
-  const occupiedToday = new Set(occupancy.filter(o => o.from <= today && (o.to === null || o.to > today)).map(o => o.propertyId))
+  // A property with several rooms is free while any one of them is.
+  const occupiedToday = new Set(data.properties.filter(p => freeUnitsOn(occupancy, p, today).free === 0).map(p => p.id))
   const decided = decisions.length
   const accepted = decisions.filter(r => r.snapshot.decision.outcome === 'accepted').length
   const bookable = data.properties.filter(p => {
@@ -57,7 +59,11 @@ export function Home() {
   }).length
 
   const stats = [
-    { label: 'Free and compliant today', value: `${bookable}`, sub: `of ${data.properties.length} properties; ${occupiedToday.size} held or occupied` },
+    {
+      label: 'Free and compliant today',
+      value: `${bookable}`,
+      sub: `of ${data.properties.length} properties; ${occupiedToday.size} with every unit held or occupied`,
+    },
     {
       label: 'Decisions recorded',
       value: `${decided}`,

@@ -2,11 +2,12 @@ import { useState } from 'react'
 import { useApp } from '../../store/app'
 import { useNav } from '../../store/nav'
 import { formatDate, formatShortDate, formatUkTimeOn, hoursBetween, parseDate, ukDate } from '../../engine/dates'
-import type { OccupiedPeriod } from '../../engine/occupancy'
+import { freeUnitsOn, unitNoun, unitsOf, type OccupiedPeriod } from '../../engine/occupancy'
+import { ValidationError } from '../../engine/validate'
 import { InAppOnly, TaskList } from '../placement'
 import { countsText, taskCounts } from '../../engine/tasks'
 import { requiredCompliance } from '../../engine/gates'
-import { parsePropertiesCsv, propertiesToCsv } from '../../data/csv'
+import { propertiesToCsv } from '../../data/csv'
 import type { Property } from '../../engine/types'
 import { UNIT_LABEL } from '../criteria'
 import { gbp, NotAllowed, PageHeader, Section } from '../bits'
@@ -25,34 +26,41 @@ function complianceStatus(p: Property, req: string[], today: Date): { cls: strin
   return { cls: 'chip-good', text: 'All valid' }
 }
 
-function OccupancyCell({ periods }: { periods: OccupiedPeriod[] }) {
+function OccupancyCell({ property, periods, today }: { property: Property; periods: OccupiedPeriod[]; today: string }) {
   const { go } = useNav()
-  if (periods.length === 0) return <span className="text-sm text-muted">Free</span>
+  const { free, units } = freeUnitsOn(periods, property, today)
+  const summary = units === 1 ? (free === 1 ? 'Free today' : 'Taken today') : `${free} of ${units} ${unitNoun(property, units)} free today`
   return (
-    <ul className="grid gap-1">
-      {periods.map(o => (
-        <li key={o.seq} className="text-sm">
-          <span className={`chip ${o.kind === 'hold' ? 'chip-accent' : 'chip-warn'}`}>
-            {o.kind === 'hold' ? 'Held' : o.kind === 'in_residence' ? 'Occupied' : 'Booked'}
-          </span>{' '}
-          <button className="link text-sm" onClick={() => go({ view: 'decision', seq: o.seq })}>
-            {o.caseRef}
-          </button>
-          <div className="text-xs whitespace-nowrap text-muted">
-            {o.kind === 'hold'
-              ? `until ${formatUkTimeOn(o.holdUntil!)}`
-              : o.to === null
-                ? `since ${formatShortDate(o.from)}, past the planned end`
-                : `${formatShortDate(o.from)} to ${formatShortDate(o.to)}`}
-          </div>
-        </li>
-      ))}
-    </ul>
+    <div className="grid gap-1" data-occupancy={property.id}>
+      <span className={`text-sm ${free === 0 ? 'font-semibold text-bad' : periods.length ? 'font-semibold' : 'text-muted'}`}>{summary}</span>
+      {periods.length > 0 && (
+        <ul className="grid gap-1">
+          {periods.map(o => (
+            <li key={o.seq} className="text-sm">
+              <span className={`chip ${o.kind === 'hold' ? 'chip-accent' : 'chip-warn'}`}>
+                {o.kind === 'hold' ? 'Held' : o.kind === 'in_residence' ? 'Occupied' : 'Booked'}
+              </span>{' '}
+              <button className="link text-sm" onClick={() => go({ view: 'decision', seq: o.seq })}>
+                {o.caseRef}
+              </button>
+              {o.unitReference && <span className="text-xs text-muted"> · {o.unitReference}</span>}
+              <div className="text-xs whitespace-nowrap text-muted">
+                {o.kind === 'hold'
+                  ? `until ${formatUkTimeOn(o.holdUntil!)}`
+                  : o.to === null
+                    ? `since ${formatShortDate(o.from)}, past the planned end`
+                    : `${formatShortDate(o.from)} to ${formatShortDate(o.to)}`}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
 export function Properties() {
-  const { data, activeRuleset, confirmAvailability, replaceProperties, occupancy, tasks, now } = useApp()
+  const { data, activeRuleset, confirmAvailability, importProperties, occupancy, tasks, now } = useApp()
   const today = ukDate(now)
   const supplyTasks = tasks.filter(t => t.propertyId && t.status === 'open')
   const user = useUser()
@@ -60,20 +68,23 @@ export function Properties() {
   const canImport = check(user, 'edit_properties')
   const [csv, setCsv] = useState('')
   const [mode, setMode] = useState<'add' | 'replace'>('add')
-  const [result, setResult] = useState<{ ok: boolean; text: string[] } | null>(null)
+  const [result, setResult] = useState<{ ok: boolean; title: string; lines: string[]; warnings: string[] } | null>(null)
   const todayDate = parseDate(today)
 
   function runImport() {
-    const r = parsePropertiesCsv(csv, new Date().toISOString(), `${user.name} (import)`)
     try {
-      if (r.properties.length) replaceProperties(r.properties, mode)
+      const r = importProperties({ text: csv, mode })
+      const n = (k: string[], word: string) => (k.length ? `${k.length} ${word}` : '')
+      setResult({
+        ok: true,
+        title: `Imported: ${[n(r.added, 'added'), n(r.updated, 'updated'), n(r.removed, 'removed')].filter(Boolean).join(', ') || 'no change'}.`,
+        lines: [],
+        warnings: r.warnings,
+      })
     } catch (err) {
-      return setResult({ ok: false, text: [(err as Error).message] })
+      const lines = err instanceof ValidationError ? err.issues.filter(i => i.severity === 'error').map(i => i.message) : [(err as Error).message]
+      setResult({ ok: false, title: 'Nothing was imported. Fix these and import the file again:', lines, warnings: [] })
     }
-    setResult({
-      ok: r.errors.length === 0 && r.properties.length > 0,
-      text: [r.properties.length ? `Imported ${r.properties.length} propert${r.properties.length === 1 ? 'y' : 'ies'}.` : 'Nothing imported.', ...r.errors],
-    })
   }
 
   return (
@@ -85,12 +96,13 @@ export function Properties() {
 
       <Section title={`Inventory (${data.properties.length})`} aside={<span className="text-sm text-muted">{data.propertiesVersion}</span>}>
         <div className="scroll-x">
-          <table className="table min-w-[1040px]">
+          <table className="table min-w-[1100px]">
             <thead>
               <tr>
                 <th>Property</th>
                 <th>Type</th>
                 <th className="text-right">Beds</th>
+                <th className="text-right">Units</th>
                 <th className="text-right">£/night</th>
                 <th>Available</th>
                 <th>Held or occupied</th>
@@ -113,13 +125,18 @@ export function Properties() {
                     </td>
                     <td className="text-sm">{UNIT_LABEL[p.unitType]}</td>
                     <td className="num text-right">{p.bedrooms}</td>
+                    <td className="num text-right">{unitsOf(p)}</td>
                     <td className="num text-right">{gbp(p.nightlyCharge)}</td>
                     <td className="num whitespace-nowrap text-sm">
                       {formatDate(p.availableFrom)}
                       {p.availableUntil && <div className="text-xs text-muted">to {formatDate(p.availableUntil)}</div>}
                     </td>
                     <td>
-                      <OccupancyCell periods={occupancy.filter(o => o.propertyId === p.id && (o.to === null || o.to > today))} />
+                      <OccupancyCell
+                        property={p}
+                        today={today}
+                        periods={occupancy.filter(o => o.propertyId === p.id && o.kind !== 'past' && (o.to === null || o.to > today))}
+                      />
                     </td>
                     <td className="text-sm">
                       <span className={`chip ${stale ? 'chip-warn' : 'chip-plain'}`}>
@@ -159,8 +176,10 @@ export function Properties() {
       <Section title="Import from a spreadsheet">
         {!canImport.ok && <NotAllowed reason={`${canImport.reason} Supply and compliance officers and administrators import properties.`} className="mb-3" />}
         <p className="mb-2 text-sm text-muted">
-          Paste CSV with a header row. Required: id, label, lat, lng, district, brma, bedrooms, nightly, available_from (YYYY-MM-DD). Certificates as expiry
-          dates (gas_expires, eicr_expires), epc_band, inspected (yes/no).
+          Paste CSV with a header row. Required: id, label, lat, lng, district, brma, bedrooms, nightly, available_from (YYYY-MM-DD). Optional: units (how many
+          identical rooms or flats the row stands for; blank means one), certificates as expiry dates (gas_expires, eicr_expires), epc_band, inspected (yes/no).
+          The whole file is checked first: if any row has a problem, nothing changes. A property cannot be removed, or given fewer units, while households hold
+          or live in more of them.
         </p>
         <div className="mb-2 flex flex-wrap gap-2">
           <button className="btn" onClick={() => setCsv(propertiesToCsv(data.properties.slice(0, 3)))}>
@@ -199,11 +218,32 @@ export function Properties() {
           </button>
         </div>
         {result && (
-          <ul className={`mt-3 grid gap-1 rounded-md px-3 py-2 text-sm ${result.ok ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn'}`}>
-            {result.text.map((t, i) => (
-              <li key={i}>{t}</li>
-            ))}
-          </ul>
+          <div className="mt-3 grid gap-2" id="import-result">
+            <div className={`callout ${result.ok ? 'border-good bg-good-soft' : 'border-bad bg-bad-soft'}`} role={result.ok ? 'status' : 'alert'}>
+              <p className={`font-semibold ${result.ok ? 'text-good' : 'text-bad'}`}>{result.title}</p>
+              {result.lines.length > 0 && (
+                <ul className="mt-1.5 grid gap-1 pl-5 text-sm" id="import-errors">
+                  {result.lines.map((t, i) => (
+                    <li key={i} className="list-disc">
+                      {t}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            {result.warnings.length > 0 && (
+              <div className="callout border-warn bg-warn-soft" id="import-warnings">
+                <p className="font-semibold text-warn">Check these</p>
+                <ul className="mt-1.5 grid gap-1 pl-5 text-sm">
+                  {result.warnings.map((t, i) => (
+                    <li key={i} className="list-disc">
+                      {t}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
         )}
       </Section>
     </div>

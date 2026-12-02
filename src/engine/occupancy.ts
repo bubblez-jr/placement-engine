@@ -121,11 +121,11 @@ export function capacityFor(periods: OccupiedPeriod[], propertyId: string, units
   // A sweep over the nights where the count changes. Ends sort before starts
   // on the same date: a household leaving on the 10th frees the room for one
   // arriving on the 10th.
+  // Ranges run to the real date a unit frees up, even past the end of the request.
   const changes: { at: IsoDate; d: 1 | -1 }[] = []
   for (const o of overlapping) {
     changes.push({ at: o.from > from ? o.from : from, d: 1 })
-    const end = o.to === null ? to : to === null || o.to < to ? o.to : to
-    if (end !== null) changes.push({ at: end, d: -1 })
+    if (o.to !== null) changes.push({ at: o.to, d: -1 })
   }
   changes.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.d - b.d))
   let count = 0
@@ -167,7 +167,7 @@ function addOneNight(d: IsoDate): IsoDate {
 }
 
 function rangeText(r: NightRange): string {
-  return r.to === null ? `from ${formatShortDate(r.from)}, with no end date yet` : `from ${formatShortDate(r.from)} to ${formatShortDate(r.to)}`
+  return r.to === null ? `from ${formatShortDate(r.from)}, with no end date yet` : `from ${formatShortDate(r.from)} until ${formatShortDate(r.to)}`
 }
 
 /**
@@ -180,13 +180,12 @@ export function capacityMessage(c: Capacity, property: Pick<Property, 'unitType'
   if (!c.full)
     return c.peak === 0 ? 'Not held or booked for these dates' : `${c.units - c.peak} of ${c.units} ${unitNoun(property, c.units)} free for the whole stay`
   const first = c.fullRanges[0]
-  const frees = first.to ? `; one frees up on ${formatShortDate(first.to)}` : ''
   const holdEnds = c.overlapping
     .filter(o => o.kind === 'hold' && o.holdUntil && o.from < (first.to ?? '9999-12-31') && (o.to === null || o.to > first.from))
     .map(o => o.holdUntil!)
     .sort()[0]
   const ownHold = forCaseRef && c.overlapping.some(o => o.caseRef === forCaseRef) ? '; one of them is held for this case' : ''
-  return `All ${c.units} ${unitNoun(property, c.units)} are taken ${c.fullRanges.map(rangeText).join(' and ')}${frees}${holdEnds ? `, or sooner if a hold ends unconfirmed at ${formatUkTimeOn(holdEnds)}` : ''}${ownHold}`
+  return `All ${c.units} ${unitNoun(property, c.units)} are taken ${c.fullRanges.map(rangeText).join(' and ')}${holdEnds ? `, or sooner if a hold ends unconfirmed at ${formatUkTimeOn(holdEnds)}` : ''}${ownHold}`
 }
 
 /**

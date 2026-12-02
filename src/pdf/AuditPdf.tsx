@@ -1,6 +1,6 @@
 import { Document, Page, pdf, StyleSheet, Text, View } from '@react-pdf/renderer'
 import type { ChainRecord, DecisionRecord } from '../audit/chain'
-import { clocksNow, consentAtDecision, consentSummary, currentConsent, deciderOf, statusLine, storyOf, termsRows } from '../audit/records'
+import { clocksNow, consentAtDecision, consentSummary, currentConsent, deciderOf, linkedStoryOf, statusLine, storyOf, termsRows } from '../audit/records'
 import { ACCESS_QUESTIONS, effectiveAccessNeeds, needSentence, subjectLabel } from '../engine/access'
 import { formatDate, formatDateTime } from '../engine/dates'
 import { TIER_LABEL } from '../engine/scoring'
@@ -42,6 +42,7 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
   const by = deciderOf(r.snapshot)
   const consent = currentConsent(chain, r)
   const story = storyOf(chain, r)
+  const linked = linkedStoryOf(chain, r)
   const h = s.household
   const needs = effectiveAccessNeeds(h)
   const eligible = s.candidates.filter(c => c.eligible).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
@@ -228,6 +229,14 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
         {story.map(e => (
           <KV key={e.seq} k={`#${e.seq} ${formatDateTime(e.at)}`} v={`${e.who}: ${e.text} Hash ${e.rowHash}`} />
         ))}
+        {linked.length > 0 && (
+          <>
+            <Text style={st.small}>The whole case, across linked records (a move, or a new search after an offer ended), in the order sealed:</Text>
+            {linked.map(e => (
+              <KV key={`l${e.seq}`} k={`#${e.seq} ${formatDateTime(e.at)}`} v={`${e.propertyLabel} (decision #${e.decisionSeq}). ${e.who}: ${e.text}`} />
+            ))}
+          </>
+        )}
         <Text style={st.banner}>
           Status when this PDF was produced ({formatDateTime(now)}): {statusLine(chain, r, now)} Worked out from the records above; not part of any sealed
           record.

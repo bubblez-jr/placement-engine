@@ -81,7 +81,7 @@ describe('the store refuses what a role may not do', () => {
   it('only supply/compliance and admin import properties; an auditor cannot even confirm availability', async () => {
     const d = await seed(NOW, TODAY)
     expect(await refused(() => cmdReplaceProperties(d, officer, d.properties.slice(0, 1), 'add'))).toBeInstanceOf(PermissionError)
-    expect(cmdReplaceProperties(d, supply, d.properties.slice(0, 1), 'add').propertiesVersion).toMatch(/import by Jo Whitfield/)
+    expect(cmdReplaceProperties(d, supply, d.properties.slice(0, 1), 'add').data.propertiesVersion).toMatch(/import by Jo Whitfield/)
     expect(await refused(() => cmdConfirmAvailability(d, auditor, 'P01'))).toBeInstanceOf(PermissionError)
     expect(cmdConfirmAvailability(d, officer, 'P01').properties.find(p => p.id === 'P01')!.availabilityConfirmedBy).toBe('Sam Okafor')
   })

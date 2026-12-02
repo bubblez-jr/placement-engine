@@ -207,7 +207,7 @@ function Screen({ route }: { route: Route }) {
     case 'home':
       return <Home />
     case 'new':
-      return <NewPlacement scenarioId={route.scenarioId} fromSearchId={route.fromSearchId} />
+      return <NewPlacement scenarioId={route.scenarioId} fromSearchId={route.fromSearchId} transferFrom={route.transferFrom} follows={route.follows} />
     case 'results':
       return <Results searchId={route.searchId} />
     case 'property':

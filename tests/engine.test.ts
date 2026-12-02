@@ -96,7 +96,7 @@ describe('CSV import', () => {
       'test',
     )
     expect(r.properties).toHaveLength(0)
-    expect(r.errors[0]).toMatch(/Row 2: bedrooms/)
+    expect(r.errors[0]).toBe('Row 2 (X1): bedrooms must be a whole number from 0 to 10 (it says "two").')
   })
   it('handles quoted commas', () => {
     const r = parsePropertiesCsv(

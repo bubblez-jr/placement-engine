@@ -505,6 +505,24 @@ export interface SearchResult {
   searchedBy?: ActorRef
   /** Which subsidy figures the costs used. Absent on searches before phase 3 (read from the policy version: `subsidyOfSearch`). */
   subsidy?: SubsidyProvenance
+  /** A search for a move: the live placement it would replace. That placement keeps its room until the household moves. */
+  transferFrom?: PlacementLink
+  /** A search after an offer for the same case was refused, cancelled or lapsed */
+  follows?: FollowsLink
+}
+
+/** A pointer from a later search or decision to an earlier placement for the same case. */
+export interface PlacementLink {
+  /** The earlier decision record (the placement's identity) and its hash */
+  seq: number
+  rowHash: string
+  propertyId: string
+  propertyLabel: string
+}
+
+/** A search or decision that came after a placement ended without the household moving in. */
+export interface FollowsLink extends PlacementLink {
+  endedAs: 'refused' | 'cancelled' | 'hold_expired'
 }
 
 /** A problem with entered or imported data. `path` is the form control id the officer fixes it in. */
@@ -671,6 +689,10 @@ export interface DecisionTerms {
     emergency?: EmergencyRecord
     moveOnPlan?: MoveOnPlan
   } | null
+  /** A move: the placement this one replaces. It stays live until the household moves in here. */
+  transferFrom?: PlacementLink
+  /** The placement for the same case that ended (refused, cancelled, lapsed) before this decision */
+  follows?: FollowsLink
 }
 
 /** What each step of a placement records. Who and when come from the chain event. */
@@ -680,7 +702,15 @@ export type TransitionDetails =
   | { action: 'accept'; note?: string }
   | { action: 'refuse'; householdReason: string }
   | { action: 'check_in'; checkedInOn: IsoDate }
-  | { action: 'move_out'; movedOutOn: IsoDate; reason: string; destination: MoveOutDestination; destinationNote?: string }
+  | {
+      action: 'move_out'
+      movedOutOn: IsoDate
+      reason: string
+      destination: MoveOutDestination
+      destinationNote?: string
+      /** Closed by a transfer: the placement the household moved to, recorded in the same step as that move-in */
+      transferredTo?: { seq: number; rowHash: string; propertyLabel: string }
+    }
   | { action: 'cancel'; reason: string }
 
 /** What can be exported. The decision formats are about one decision; the placements list is about all of them. */

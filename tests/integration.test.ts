@@ -262,11 +262,11 @@ describe('exports', () => {
     const lines = text.split('\n')
     expect(rows).toBe(1)
     expect(lines[0]).toBe(
-      'decision_record,case_reference,outcome,property_id,property,state,decided_at,decided_by,start_date,planned_end,moved_in_on,moved_out_on,approval,six_week_rule,journey_times,subsidy_figures,synthetic',
+      'decision_record,case_reference,outcome,property_id,property,state,decided_at,decided_by,start_date,planned_end,moved_in_on,moved_out_on,approval,six_week_rule,journey_times,subsidy_figures,synthetic,room_or_unit,move_from_decision,moved_to_decision,follows_decision',
     )
     const p = placementsFrom(d.chain, at('09:00', '2026-12-11'))[0]
     expect(lines[1]).toBe(
-      `1,HN-26-0317,accepted,${p.propertyId},${p.propertyLabel},Moved out,${at('10:00')},Sam Okafor,2026-11-16,${p.currentEnd},2026-11-16,2026-12-10,not_required,no,estimated,illustrative,yes`,
+      `1,HN-26-0317,accepted,${p.propertyId},${p.propertyLabel},Moved out,${at('10:00')},Sam Okafor,2026-11-16,${p.currentEnd},2026-11-16,2026-12-10,not_required,no,estimated,illustrative,yes,,,,`,
     )
   })
   it('each export is sealed first: who, what, how, and a fingerprint of exactly what left', async () => {

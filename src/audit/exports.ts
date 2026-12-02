@@ -100,6 +100,10 @@ const CSV_HEADER = [
   'journey_times',
   'subsidy_figures',
   'synthetic',
+  'room_or_unit',
+  'move_from_decision',
+  'moved_to_decision',
+  'follows_decision',
 ] as const
 
 function csvCell(v: unknown): string {
@@ -133,6 +137,10 @@ export function placementsCsv(chain: ChainRecord[], now: string): { text: string
       journeyView(s.search).outcome,
       subsidyOfSearch(s.search, s.ruleset).status,
       isSynthetic(r) ? 'yes' : 'no',
+      p.unitReference ?? '',
+      p.transferFrom?.seq ?? '',
+      p.transferredTo?.seq ?? '',
+      p.follows?.seq ?? '',
     ]
       .map(csvCell)
       .join(',')

@@ -24,6 +24,7 @@ import type { EmergencyReason, Issue, MoveOnRoute, OverrideReason } from '../../
 import { decisionRecords } from '../../audit/records'
 import { ErrorSummary, Field, FieldError, fieldA11y, gbp, NotAllowed, PageHeader, Section, TierTag } from '../bits'
 import { ConsentFields } from '../consent'
+import { SearchLinkNote } from '../placement'
 
 export const OVERRIDE_REASONS: [OverrideReason, string][] = [
   ['household_preference', 'Household’s informed preference'],
@@ -97,7 +98,7 @@ export function Decide({ searchId, propertyId }: { searchId: string; propertyId?
       : []
   async function searchAgain() {
     try {
-      const fresh = await runAgain(s!.household)
+      const fresh = await runAgain(s!.household, { transferFrom: s!.transferFrom?.seq, follows: s!.follows?.seq })
       go({ view: 'results', searchId: fresh.id })
     } catch {
       go({ view: 'new', fromSearchId: s!.id })
@@ -145,6 +146,7 @@ export function Decide({ searchId, propertyId }: { searchId: string; propertyId?
       <PageHeader eyebrow={`Case ${s.household.caseRef} · decision`} title="Record the placement decision">
         The engine recommends; you decide. What you reviewed and your reasons are sealed into the record with the evidence.
       </PageHeader>
+      {(s.transferFrom || s.follows) && <SearchLinkNote transferFrom={s.transferFrom} follows={s.follows} />}
 
       {!allowed.ok && <NotAllowed reason={allowed.reason} className="callout" />}
       {showErrors && <ErrorSummary ref={summaryRef} issues={issues} />}

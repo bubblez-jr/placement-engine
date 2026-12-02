@@ -35,7 +35,8 @@ import { EXCEPTION_LABEL } from '../engine/policy'
 import { quoted } from '../engine/text'
 import { dueText, ESCALATION_LABEL, ownerLabel, TASK_KIND_LABEL, validateCancel, validateCompletion, validateReassign, type Task } from '../engine/tasks'
 import { ROLE_LABEL } from '../engine/permissions'
-import type { Issue, MoveOutDestination, OfferMethod, PlacementAction, PlacementState, TaskOwner } from '../engine/types'
+import type { FollowsLink, Issue, MoveOutDestination, OfferMethod, PlacementAction, PlacementLink, PlacementState, TaskOwner } from '../engine/types'
+import { allMovesFrom, canFindMove, ENDED_BEFORE_MOVE_IN, movesFrom, validateTransferMoveIn } from '../engine/transfer'
 import { isRealDate, ValidationError } from '../engine/validate'
 import { ErrorSummary, Field, FieldError, fieldA11y, NotAllowed, WarningList } from './bits'
 import { Icon } from './icons'
@@ -299,6 +300,15 @@ export function MoveOnPlanView({ p }: { p: Placement }) {
   const m = p.moveOnPlan
   return (
     <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+      {p.transferredTo && (
+        <div className="sm:col-span-2">
+          <dt className="eyebrow">Move-on plan completed</dt>
+          <dd className="mt-0.5 text-good">
+            Moved to {p.transferredTo.propertyLabel} on {formatDate(p.transferredTo.on)} (record #{p.transferredTo.recordSeq}). The six-week count stopped on
+            that date.
+          </dd>
+        </div>
+      )}
       <div>
         <dt className="eyebrow">Emergency reason</dt>
         <dd className="mt-0.5">
@@ -321,7 +331,9 @@ export function MoveOnPlanView({ p }: { p: Placement }) {
 const empty: Omit<TransitionInput, 'action'> = {}
 
 export function PlacementActions({ p }: { p: Placement }) {
-  const { transition, now } = useApp()
+  const { transition, now, placements } = useApp()
+  const source = p.transferFrom ? (placements.find(x => x.seq === p.transferFrom!.seq) ?? null) : null
+  const closesSource = !!source && source.state === 'checked_in'
   const user = useUser()
   const [open, setOpen] = useState<PlacementAction | null>(null)
   const [v, setV] = useState<Omit<TransitionInput, 'action'>>(empty)
@@ -393,13 +405,20 @@ export function PlacementActions({ p }: { p: Placement }) {
           id="placement-step"
           submitLabel={ACTION_LABEL[open]}
           onCancel={() => setOpen(null)}
-          validate={() => validateTransition(p, input, now)}
+          validate={() => {
+            const own = validateTransition(p, input, now)
+            return open === 'check_in' && !own.length ? validateTransferMoveIn(source, (input.checkedInOn ?? '').trim()) : own
+          }}
           onSubmit={async () => {
             const r = await transition(p.seq, input)
             setOpen(null)
             setDone({ seq: r.seq, text: `Saved as record #${r.seq}.` })
           }}
-          intro="This adds a sealed record with your name and the time. The decision record is not changed."
+          intro={
+            open === 'check_in' && closesSource
+              ? `This adds a sealed record with your name and the time. It also closes the placement at ${source!.propertyLabel} as moved out on the same date (a transfer), so the household is never without a room on the record.`
+              : 'This adds a sealed record with your name and the time. The decision record is not changed.'
+          }
         >
           {issues => (
             <>
@@ -679,6 +698,158 @@ export function ExtendStay({ p }: { p: Placement }) {
         </>
       )}
     </ActionForm>
+  )
+}
+
+// ---------- Transfers and linked searches ----------
+
+const ENDED_AS: Record<FollowsLink['endedAs'], string> = { refused: 'refused offer', cancelled: 'cancelled placement', hold_expired: 'lapsed hold' }
+
+/**
+ * Says what a search or decision is linked to: the live placement a move
+ * replaces, and the earlier offer it follows. Takes sealed links, or record
+ * numbers (on the form, before anything is sealed).
+ */
+export function SearchLinkNote({ transferFrom, follows }: { transferFrom?: PlacementLink | number; follows?: FollowsLink | number }) {
+  const { placements } = useApp()
+  const { go } = useNav()
+  const label = (x: PlacementLink | number) =>
+    typeof x === 'number' ? (placements.find(p => p.seq === x)?.propertyLabel ?? `decision #${x}`) : x.propertyLabel
+  const seqOf = (x: PlacementLink | number) => (typeof x === 'number' ? x : x.seq)
+  const endedAs = (x: FollowsLink | number): FollowsLink['endedAs'] | null => {
+    if (typeof x !== 'number') return x.endedAs
+    const st = placements.find(p => p.seq === x)?.state
+    return st === 'refused' || st === 'cancelled' || st === 'hold_expired' ? st : null
+  }
+  if (transferFrom === undefined && follows === undefined) return null
+  const open = (x: PlacementLink | number) => (
+    <button type="button" className="link" onClick={() => go({ view: 'decision', seq: seqOf(x) })}>
+      decision #{seqOf(x)}
+    </button>
+  )
+  return (
+    <div className="callout border-accent bg-accent-soft text-sm" id="link" tabIndex={-1}>
+      {transferFrom !== undefined && (
+        <p>
+          <b>A move for the household now at {label(transferFrom)}</b> ({open(transferFrom)}). That placement stays live, and keeps its room, until the
+          household moves in to the new one. Recording that move-in closes it on the same date.
+        </p>
+      )}
+      {follows !== undefined && (
+        <p className={transferFrom !== undefined ? 'mt-1' : ''}>
+          <b>
+            After the {ENDED_AS[endedAs(follows) ?? 'refused']} of {label(follows)}
+          </b>{' '}
+          ({open(follows)}). The record of this search keeps that link.
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * On a placement page: "Find a move" for a household that has moved in; the
+ * move in progress; where the household moved to; or, for an offer that ended
+ * before move-in, a new search for the same case.
+ */
+export function MovePanel({ p }: { p: Placement }) {
+  const { placements } = useApp()
+  const { go } = useNav()
+  const user = useUser()
+  const canSearch = check(user, 'run_search')
+  const moves = allMovesFrom(placements, p.seq)
+  const pending = movesFrom(placements, p.seq)[0]
+  const ended = (ENDED_BEFORE_MOVE_IN as readonly string[]).includes(p.state)
+  const source = p.transferFrom ? placements.find(x => x.seq === p.transferFrom!.seq) : undefined
+  const sourceLive =
+    source &&
+    canFindMove(
+      source,
+      placements.filter(x => x.seq !== p.seq),
+    ).ok
+  const findMove = canFindMove(p, placements)
+  const openRec = (seq: number, text: string) => (
+    <button type="button" className="link" onClick={() => go({ view: 'decision', seq })}>
+      {text}
+    </button>
+  )
+  const rows: ReactNode[] = []
+  if (p.transferredTo)
+    rows.push(
+      <p key="to" className="text-sm">
+        <b>
+          Moved to {p.transferredTo.propertyLabel} on {formatDate(p.transferredTo.on)}
+        </b>{' '}
+        ({openRec(p.transferredTo.seq, `decision #${p.transferredTo.seq}`)}). This placement was closed in the same step as that move-in.
+      </p>,
+    )
+  if (pending)
+    rows.push(
+      <p key="pending" className="text-sm" id="move-in-progress">
+        <b>A move is in progress:</b> {pending.propertyLabel}, {openRec(pending.seq, `decision #${pending.seq}`)} ({STATE_LABEL[pending.state].toLowerCase()}).
+        The household keeps this room until they move in there.
+      </p>,
+    )
+  const lapsed = moves.filter(m => m !== pending && !m.transferredTo && m.state !== 'checked_in' && m.state !== 'moved_out')
+  if (lapsed.length > 0)
+    rows.push(
+      <p key="lapsed" className="text-xs text-muted">
+        Earlier moves looked at and not taken:{' '}
+        {lapsed.map((m, i) => (
+          <span key={m.seq}>
+            {i > 0 && ', '}
+            {m.propertyLabel} ({STATE_LABEL[m.state].toLowerCase()}, {openRec(m.seq, `#${m.seq}`)})
+          </span>
+        ))}
+        .
+      </p>,
+    )
+  const action =
+    p.state === 'checked_in' ? (
+      findMove.ok ? (
+        canSearch.ok ? (
+          <div className="grid gap-1">
+            <div>
+              <button id="find-move" type="button" className="btn btn-primary" onClick={() => go({ view: 'new', transferFrom: p.seq })}>
+                <Icon name="arrow-right" size={16} />
+                Find a move
+              </button>
+            </div>
+            <p className="text-xs text-muted">
+              Search for somewhere else for this household{p.sixWeekRule ? ', out of shared accommodation' : ''}. They keep this room until they move in to the
+              new placement.
+            </p>
+          </div>
+        ) : (
+          <NotAllowed reason={`${canSearch.reason} An officer or manager finds a move.`} />
+        )
+      ) : null
+    ) : ended && canSearch.ok ? (
+      <div className="grid gap-1">
+        <div>
+          <button
+            id="search-again"
+            type="button"
+            className="btn btn-primary"
+            onClick={() => go({ view: 'new', follows: p.seq, ...(sourceLive ? { transferFrom: source!.seq } : {}) })}
+          >
+            <Icon name="arrow-right" size={16} />
+            Search again for this case
+          </button>
+        </div>
+        <p className="text-xs text-muted">
+          {sourceLive
+            ? `A new search for a move from ${source!.propertyLabel}, linked to this ${p.state === 'refused' ? 'refusal' : 'placement'}. The household stays where they are meanwhile.`
+            : `A new search for case ${p.caseRef}, filled in from this record and linked to it.`}
+        </p>
+      </div>
+    ) : null
+  if (rows.length === 0 && !action) return null
+  return (
+    <div className="grid gap-2" id="move-panel">
+      {rows}
+      {action}
+    </div>
   )
 }
 

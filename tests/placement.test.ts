@@ -298,7 +298,7 @@ describe('changing the planned end (A.1)', () => {
     expect(validateExtension(p, { ...ok, newEnd: '2027-01-10' }, ctx(two, { property: prop }))).toEqual([])
     const three = [...two, other({ seq: 22, from: '2026-12-28', to: '2027-01-05' })]
     expect(validateExtension(p, { ...ok, newEnd: '2027-01-10' }, ctx(three, { property: prop }))[0].message).toMatch(
-      /All 3 rooms are taken from 28 Dec to 5 Jan; one frees up on 5 Jan\)\. The latest planned end you can set now is 28 Dec 2026/,
+      /All 3 rooms are taken from 28 Dec until 5 Jan\)\. The latest planned end you can set now is 28 Dec 2026/,
     )
   })
   it('warns, without refusing, past the six-week limit and past the provider’s availability', () => {

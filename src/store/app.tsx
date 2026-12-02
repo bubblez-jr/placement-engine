@@ -8,7 +8,7 @@ import type { ConsentInput, DecisionInput } from '../engine/decision'
 import { occupancyOf, type OccupiedPeriod } from '../engine/occupancy'
 import type { Placement, TransitionInput } from '../engine/placement'
 import type { Task } from '../engine/tasks'
-import type { Household, Issue, Property, Ruleset, SearchResult, TaskOwner } from '../engine/types'
+import type { Household, Issue, Ruleset, SearchResult, TaskOwner } from '../engine/types'
 import { estimateProvider } from '../travel/estimate'
 import { createTravelTimeProvider } from '../travel/traveltime'
 import type { TravelProvider } from '../travel/provider'
@@ -17,7 +17,7 @@ import {
   cmdConfirmAvailability,
   cmdDecide,
   cmdPublishRuleset,
-  cmdReplaceProperties,
+  cmdImportProperties,
   cmdSearch,
   cmdTamper,
   cmdUndoTamper,
@@ -35,6 +35,7 @@ import {
   openCases,
   type CommandCtx,
   type ExportRequest,
+  type PropertyImportResult,
 } from './commands'
 import type { HouseholdImport } from '../engine/householdImport'
 import type { SubsidyImportInput } from '../engine/subsidyTable'
@@ -44,6 +45,12 @@ import { KEY_V1, KEY_V2, loadStored } from './migrate'
 import { load, remove, save } from './storage'
 
 export type { AppData, HashedRuleset, ReviewLog } from './data'
+
+/** What a linked search points at: decision record numbers. */
+export interface SearchLinks {
+  transferFrom?: number
+  follows?: number
+}
 
 type Sealed = Promise<ChainRecord<PlacementEvent>>
 
@@ -62,7 +69,8 @@ interface AppApi {
   tasks: Task[]
   occupancy: OccupiedPeriod[]
   activeRuleset: HashedRuleset
-  search: (h: Household) => Promise<SearchResult>
+  /** Run a search; `links` makes it a move from a live placement, or a new search after an offer ended */
+  search: (h: Household, links?: SearchLinks) => Promise<SearchResult>
   getSearch: (id: string) => SearchResult | undefined
   openCases: ReturnType<typeof openCases>
   review: (searchId: string) => ReviewLog
@@ -82,7 +90,8 @@ interface AppApi {
   importHousehold: (text: string) => HouseholdImport & { issues: Issue[] }
   /** Seal the export record, then hand back what to deliver */
   exportRecords: (req: ExportRequest) => Promise<{ content: string | null; fileName: string; seq: number }>
-  replaceProperties: (props: Property[], mode: 'add' | 'replace') => void
+  /** Import a property list from CSV text: all or nothing, with row numbers for every problem */
+  importProperties: (input: { text: string; mode: 'add' | 'replace' }) => Omit<PropertyImportResult, 'data'>
   confirmAvailability: (propertyId: string) => void
   verify: () => Promise<ChainCheck>
   tamper: () => void
@@ -196,8 +205,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...derived,
       activeRuleset: activeRulesetOf(data),
       openCases: openCases(data, now),
-      async search(h) {
-        const { data: next, result } = await cmdSearch(current(), ctx(), h, { id: searchId(), travel })
+      async search(h, links) {
+        const { data: next, result } = await cmdSearch(current(), ctx(), h, { id: searchId(), travel, ...links })
         commit(next)
         return result
       },
@@ -242,7 +251,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         commit(next)
         return { content, fileName, seq: record.seq }
       },
-      replaceProperties: (props, mode) => commit(cmdReplaceProperties(current(), ctx(), props, mode)),
+      importProperties(input) {
+        const { data: next, ...summary } = cmdImportProperties(current(), ctx(), input)
+        commit(next)
+        return summary
+      },
       confirmAvailability: pid => commit(cmdConfirmAvailability(current(), ctx(), pid)),
       verify: () => verifyChain(current().chain),
       tamper: () => commit(cmdTamper(current(), ctx())),

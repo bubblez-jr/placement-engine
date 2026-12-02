@@ -212,6 +212,8 @@ export function placementBaseOf(r: DecisionRecord): PlacementBase | null {
       approvalRequired: terms.approvalRequired,
       ...(t.emergency ? { emergency: t.emergency } : {}),
       ...(t.moveOnPlan ? { moveOnPlan: t.moveOnPlan } : {}),
+      ...(terms.transferFrom ? { transferFrom: terms.transferFrom } : {}),
+      ...(terms.follows ? { follows: terms.follows } : {}),
       legacy: false,
     }
   }
@@ -307,6 +309,8 @@ export function describeEvent(e: PlacementEvent): string {
         case 'check_in':
           return `The household moved in on ${formatDate(d.checkedInOn)}.`
         case 'move_out':
+          if (d.transferredTo)
+            return `The household moved to ${d.transferredTo.propertyLabel} on ${formatDate(d.movedOutOn)}: a transfer, recorded with the move-in there (decision #${d.transferredTo.seq}). This placement is closed.`
           return `The household moved out on ${formatDate(d.movedOutOn)}. Reason: ${d.reason}. Went to: ${DESTINATION_LABEL[d.destination].toLowerCase()}${d.destinationNote ? ` (${d.destinationNote})` : ''}.`
         case 'cancel':
           return `Placement cancelled: ${d.reason}`
@@ -377,7 +381,7 @@ export function storyOf(chain: ChainRecord[], r: DecisionRecord): StoryEntry[] {
     seq: r.seq,
     at: d.decidedAt,
     who: `${by.name} (${by.roleLabel.toLowerCase()})`,
-    text: d.chosenPropertyId ? 'Decision recorded; the property is held.' : 'Decision recorded: no suitable option.',
+    text: `${d.chosenPropertyId ? 'Decision recorded; the property is held.' : 'Decision recorded: no suitable option.'}${linkSentence(r)}`,
     rowHash: r.rowHash,
   }
   return [
@@ -390,6 +394,65 @@ export function storyOf(chain: ChainRecord[], r: DecisionRecord): StoryEntry[] {
       rowHash: e.rowHash,
     })),
   ]
+}
+
+/** What a decision's sealed links say, as a sentence to add to its first line. */
+function linkSentence(r: DecisionRecord): string {
+  const t = r.snapshot.schema === 'placement-decision/2' ? r.snapshot.terms : undefined
+  const parts: string[] = []
+  if (t?.transferFrom)
+    parts.push(` A move for the household at ${t.transferFrom.propertyLabel} (decision #${t.transferFrom.seq}), which stays live until they move in here.`)
+  if (t?.follows)
+    parts.push(
+      ` Follows the ${t.follows.endedAs === 'hold_expired' ? 'lapsed hold' : `${t.follows.endedAs} offer`} of ${t.follows.propertyLabel} (decision #${t.follows.seq}).`,
+    )
+  return parts.join('')
+}
+
+export interface LinkedStoryEntry extends StoryEntry {
+  /** The decision record this entry belongs to */
+  decisionSeq: number
+  propertyLabel: string
+}
+
+/**
+ * The decisions linked to this one as one case history: the placement a move
+ * replaced, the moves out of it, and the offers before it that ended without a
+ * move-in (and theirs, in turn). Empty when the decision has no links.
+ */
+export function linkedDecisions(chain: ChainRecord[], r: DecisionRecord): DecisionRecord[] {
+  const all = decisionRecords(chain)
+  const termsOf = (x: DecisionRecord) => (x.snapshot.schema === 'placement-decision/2' ? x.snapshot.terms : undefined)
+  const seen = new Set<number>([r.seq])
+  const queue = [r]
+  while (queue.length) {
+    const x = queue.shift()!
+    const t = termsOf(x)
+    const near = [
+      t?.transferFrom?.seq,
+      t?.follows?.seq,
+      ...all.filter(y => termsOf(y)?.transferFrom?.seq === x.seq || termsOf(y)?.follows?.seq === x.seq).map(y => y.seq),
+    ]
+    for (const seq of near) {
+      if (seq === undefined || seen.has(seq)) continue
+      const y = all.find(z => z.seq === seq)
+      if (!y) continue
+      seen.add(seq)
+      queue.push(y)
+    }
+  }
+  return seen.size === 1 ? [] : all.filter(x => seen.has(x.seq))
+}
+
+/** The story of every linked decision, merged in chain order: one story for a transfer told across both records. */
+export function linkedStoryOf(chain: ChainRecord[], r: DecisionRecord): LinkedStoryEntry[] {
+  return linkedDecisions(chain, r)
+    .flatMap(x => {
+      const s = x.snapshot
+      const label = s.search.candidates.find(c => c.propertyId === s.decision.chosenPropertyId)?.label ?? 'No property'
+      return storyOf(chain, x).map(e => ({ ...e, decisionSeq: x.seq, propertyLabel: label }))
+    })
+    .sort((a, b) => a.seq - b.seq)
 }
 
 /** One line for where things stand at `now`, labelled as such: never sealed. */

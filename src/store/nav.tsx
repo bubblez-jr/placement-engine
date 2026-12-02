@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 
 export type Route =
   | { view: 'home' }
-  | { view: 'new'; scenarioId?: string; fromSearchId?: string }
+  | { view: 'new'; scenarioId?: string; fromSearchId?: string; transferFrom?: number; follows?: number }
   | { view: 'results'; searchId: string }
   | { view: 'property'; searchId: string; propertyId: string }
   | { view: 'compare'; searchId: string; ids: string[] }

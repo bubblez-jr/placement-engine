@@ -12,6 +12,7 @@ import { shortHash } from '../../audit/hash'
 import { decisionRecords } from '../../audit/records'
 import { journeyView } from '../../audit/provenance'
 import { JourneySourceNote, SubsidyChip, subsidyFor } from '../provenance'
+import { SearchLinkNote } from '../placement'
 
 export function Results({ searchId }: { searchId: string }) {
   const { getSearch, data, noteReview } = useApp()
@@ -70,6 +71,8 @@ export function Results({ searchId }: { searchId: string }) {
           ))}
         </span>
       </PageHeader>
+
+      {(s.transferFrom || s.follows) && <SearchLinkNote transferFrom={s.transferFrom} follows={s.follows} />}
 
       <JourneySourceNote s={s} />
       {access.length > 0 && (

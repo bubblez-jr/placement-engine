@@ -53,6 +53,9 @@ import { validateHousehold } from '../engine/validate'
 import { caseNoteText, decisionJson, exportFileName, placementsCsv } from '../audit/exports'
 import { sha256Hex } from '../audit/hash'
 import { STAFF } from '../data/staff'
+import { followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
+import { parsePropertiesCsv } from '../data/csv'
+import { applyImport, validateInventoryChange, type ImportMode } from '../engine/inventory'
 import type { TravelProvider } from '../travel/provider'
 import { activeRulesetOf, type AppData, type HashedRuleset, type ReviewLog } from './data'
 
@@ -148,10 +151,18 @@ export async function cmdSearch(
   d: AppData,
   ctx: CommandCtx,
   household: Household,
-  opts: { id: string; travel: TravelProvider },
+  opts: { id: string; travel: TravelProvider; transferFrom?: number; follows?: number },
 ): Promise<{ data: AppData; result: SearchResult }> {
   assertCan(ctx.user, 'run_search')
   const actor = actorRef(ctx.user!)
+  // A linked search: a move from a live placement, or a new search after an offer ended.
+  const placements = placementsFrom(d.chain, ctx.now)
+  const linked = (seq: number | undefined) => (seq === undefined ? undefined : (placements.find(p => p.seq === seq) ?? null))
+  const source = linked(opts.transferFrom)
+  const previous = linked(opts.follows)
+  const linkIssues = validateSearchLinks(household.caseRef ?? '', { transferFrom: source, follows: previous }, placements)
+  if (linkIssues.length) throw new ValidationError(linkIssues)
+  const hashOf = (seq: number) => decisionAt(d, seq).rowHash
   // The access answers in a search are the searching officer's: every answer is
   // stamped from the session here, whatever stamp it arrived with (a form, an
   // example household, an import), so no one can be named by form data.
@@ -160,7 +171,7 @@ export async function cmdSearch(
     accessAssessments: (household.accessAssessments ?? []).map(a => ({ ...a, answeredBy: actor, answeredAt: ctx.now })),
   }
   const rs = activeRulesetOf(d)
-  const result = await runSearch({
+  const found = await runSearch({
     household: stamped,
     properties: d.properties,
     suppliers: d.suppliers,
@@ -170,10 +181,16 @@ export async function cmdSearch(
     today: ctx.today,
     dataVersions: { properties: d.propertiesVersion, reference: placesReference(stamped) },
     id: opts.id,
-    context: { openCases: openCases(d, ctx.now) },
+    // The placement a move replaces is expected to be live: it is not a duplicate.
+    context: { openCases: openCases(d, ctx.now).filter(o => !(source && o.kind === 'placement' && o.seq === source.seq)) },
     searchedBy: actor,
     occupancy: occupancyNow(d, ctx.now),
   })
+  const result: SearchResult = {
+    ...found,
+    ...(source ? { transferFrom: linkTo(source, hashOf(source.seq)) } : {}),
+    ...(previous ? { follows: followsLink(previous, hashOf(previous.seq)) } : {}),
+  }
   return { data: { ...d, searches: [result, ...d.searches].slice(0, 40) }, result }
 }
 
@@ -195,6 +212,13 @@ export async function cmdDecide(
   const issues = validateDecision(search, input, { property: chosen, ruleset: rs, owners: placementOwners() })
   if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
   if (input.outcome !== 'no_suitable' && !chosen) throw new Error('This property is no longer in the inventory. Run the search again.')
+
+  // A move is still a move only while the household is where it was, and only one move can be live.
+  if (search.transferFrom && input.outcome !== 'no_suitable') {
+    const placements = placementsFrom(d.chain, ctx.now)
+    const blocked = transferDecisionBlock(placements.find(p => p.seq === search.transferFrom!.seq) ?? null, placements)
+    if (blocked) throw new Error(blocked)
+  }
 
   // The search may be minutes old: check the property is still free right now.
   const plannedEnd = addDays(input.startDate, search.household.expectedNights)
@@ -237,6 +261,8 @@ export async function cmdDecide(
         }
       : null,
   }
+  if (search.transferFrom && placing) terms.transferFrom = search.transferFrom
+  if (search.follows) terms.follows = search.follows
   const decision: DecisionV2 = {
     outcome: input.outcome,
     chosenPropertyId: placing ? input.chosenPropertyId : null,
@@ -301,17 +327,48 @@ export async function cmdUpdateConsent(
 // ---------- Placements ----------
 
 /** One step of the placement lifecycle, sealed as a new record. */
-export async function cmdTransition(d: AppData, ctx: CommandCtx, seq: number, input: TransitionInput) {
+export async function cmdTransition(
+  d: AppData,
+  ctx: CommandCtx,
+  seq: number,
+  input: TransitionInput,
+): Promise<{ data: AppData; record: ChainRecord<PlacementEvent>; closed?: ChainRecord<PlacementEvent> }> {
   assertCan(ctx.user, 'act_on_placement')
   const { rec, p } = livePlacement(d, seq, ctx.now)
-  const issues = validateTransition(p, input, ctx.now)
+  // A move-in at a transfer's new placement also closes the old one, on the same date.
+  const source = input.action === 'check_in' && p.transferFrom ? (placementsFrom(d.chain, ctx.now).find(x => x.seq === p.transferFrom!.seq) ?? null) : null
+  const issues = [
+    ...validateTransition(p, input, ctx.now),
+    ...(source && issuesFree(input) ? validateTransferMoveIn(source, (input.checkedInOn ?? '').trim()) : []),
+  ]
   if (issues.length) throw new ValidationError(issues)
-  return appendEvent(
-    d,
+  const details = transitionDetails(input)
+  const moved = await appendEvent(d, ctx, { rec }, { type: 'placement_transition', placementId: p.id, from: p.state, to: TARGET[input.action], details })
+  if (!source || source.state !== 'checked_in' || details.action !== 'check_in') return moved
+  const closed = await appendEvent(
+    moved.data,
     ctx,
-    { rec },
-    { type: 'placement_transition', placementId: p.id, from: p.state, to: TARGET[input.action], details: transitionDetails(input) },
+    { rec: decisionAt(moved.data, source.seq) },
+    {
+      type: 'placement_transition',
+      placementId: source.id,
+      from: 'checked_in',
+      to: 'moved_out',
+      details: {
+        action: 'move_out',
+        movedOutOn: details.checkedInOn,
+        reason: `Transferred to ${p.propertyLabel} (decision #${p.seq})`,
+        destination: 'other_ta',
+        transferredTo: { seq: p.seq, rowHash: rec.rowHash, propertyLabel: p.propertyLabel },
+      },
+    },
   )
+  return { ...closed, record: moved.record, closed: closed.record }
+}
+
+/** The transfer check needs a real move-in date; a missing one is already reported by the step's own rules. */
+function issuesFree(input: TransitionInput): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test((input.checkedInOn ?? '').trim())
 }
 
 /** Change the planned end of a live stay, after checking nobody else holds the property for the new dates. */
@@ -491,10 +548,55 @@ export async function cmdPublishSubsidyTable(
   return publishVersion(d, ctx, draft, input.equalityNote ?? '')
 }
 
-export function cmdReplaceProperties(d: AppData, ctx: CommandCtx, props: Property[], mode: 'add' | 'replace'): AppData {
+export interface PropertyImportResult {
+  data: AppData
+  added: string[]
+  updated: string[]
+  removed: string[]
+  /** Things to check that did not stop the import */
+  warnings: string[]
+}
+
+/**
+ * Change the inventory. Refused as a whole (nothing changes) if the new list
+ * would take a room away from a hold, a booking or a household living there,
+ * or has two properties with one id. Moving the supplier's availability dates
+ * under a live stay is allowed, with a warning.
+ */
+export function cmdReplaceProperties(d: AppData, ctx: CommandCtx, props: Property[], mode: ImportMode, fileWarnings: string[] = []): PropertyImportResult {
   assertCan(ctx.user, 'edit_properties')
-  const merged = mode === 'replace' ? props : [...d.properties.filter(p => !props.some(n => n.id === p.id)), ...props]
-  return { ...d, properties: merged, propertiesVersion: `inventory ${ctx.now.slice(0, 16).replace('T', ' ')} (import by ${ctx.user!.name})` }
+  if (mode !== 'add' && mode !== 'replace') throw new ValidationError([{ path: 'csv', severity: 'error', message: 'Choose whether to add or replace.' }])
+  const seen = new Set<string>()
+  const dup = props.find(p => (seen.has(p.id) ? true : (seen.add(p.id), false)))
+  if (dup) throw new ValidationError([{ path: 'csv', severity: 'error', message: `Property id ${dup.id} appears more than once.` }])
+  if (props.length === 0 && mode === 'replace')
+    throw new ValidationError([{ path: 'csv', severity: 'error', message: 'Replacing the inventory with an empty list would remove every property.' }])
+  const change = applyImport(d.properties, props, mode)
+  const issues = validateInventoryChange(d.properties, change, occupancyNow(d, ctx.now), ctx.today)
+  if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
+  const unknownSupplier = props.filter(p => !d.suppliers.some(s => s.id === p.supplierId))
+  const warnings = [
+    ...fileWarnings,
+    ...issues.map(i => i.message),
+    ...unknownSupplier.map(
+      p => `${p.label} (${p.id}): supplier ${p.supplierId} is not on the supplier list, so the property is ruled out of searches until it is.`,
+    ),
+  ]
+  return {
+    data: { ...d, properties: change.next, propertiesVersion: `inventory ${ctx.now.slice(0, 16).replace('T', ' ')} (import by ${ctx.user!.name})` },
+    added: change.added,
+    updated: change.updated,
+    removed: change.removed,
+    warnings,
+  }
+}
+
+/** Import a property list from CSV text. Every row is checked; any error refuses the whole file, with row numbers. */
+export function cmdImportProperties(d: AppData, ctx: CommandCtx, input: { text: string; mode: ImportMode }): PropertyImportResult {
+  assertCan(ctx.user, 'edit_properties')
+  const r = parsePropertiesCsv(input.text ?? '', ctx.now, `${ctx.user!.name} (import)`)
+  if (r.errors.length) throw new ValidationError(r.errors.map(message => ({ path: 'csv', severity: 'error' as const, message })))
+  return cmdReplaceProperties(d, ctx, r.properties, input.mode, r.warnings)
 }
 
 export function cmdConfirmAvailability(d: AppData, ctx: CommandCtx, propertyId: string): AppData {

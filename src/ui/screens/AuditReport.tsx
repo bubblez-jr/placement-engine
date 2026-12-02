@@ -7,7 +7,18 @@ import type { ChainCheck } from '../../audit/chain'
 import { TIER_LABEL } from '../../engine/scoring'
 import { BUDGET_LABEL, CRITERIA_ORDER, UNIT_LABEL } from '../criteria'
 import { OVERRIDE_REASONS } from './Decide'
-import { clocksNow, consentAtDecision, consentSummary, currentConsent, decisionRecords, deciderOf, statusLine, storyOf, termsRows } from '../../audit/records'
+import {
+  clocksNow,
+  consentAtDecision,
+  consentSummary,
+  currentConsent,
+  decisionRecords,
+  deciderOf,
+  linkedStoryOf,
+  statusLine,
+  storyOf,
+  termsRows,
+} from '../../audit/records'
 import { AccessAnswers } from '../accessView'
 import { ConsentText } from '../consent'
 import { gbp, IS_DEMO_BUILD } from '../bits'
@@ -32,6 +43,8 @@ export function AuditReport({ seq }: { seq: number }) {
   const by = deciderOf(r.snapshot)
   const consent = currentConsent(data.chain, r)
   const story = storyOf(data.chain, r)
+  const linked = linkedStoryOf(data.chain, r)
+  const linkedSeqs = [...new Set(linked.map(e => e.decisionSeq))]
   const terms = termsRows(r)
   const eligible = s.candidates.filter(c => c.eligible).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
   const rejected = s.candidates.filter(c => !c.eligible)
@@ -444,6 +457,32 @@ export function AuditReport({ seq }: { seq: number }) {
             </li>
           ))}
         </ol>
+        {linked.length > 0 && (
+          <>
+            <h3 className="mt-4 font-semibold" id="linked-story-title">
+              The whole case, across linked records
+            </h3>
+            <p className="mt-1 text-sm text-muted">
+              This decision is linked to {linkedSeqs.length - 1 === 1 ? 'another' : `${linkedSeqs.length - 1} other`} decision
+              {linkedSeqs.length - 1 === 1 ? '' : 's'} for case {s.household.caseRef} (a move, or a new search after an offer ended). Every record about each of
+              them, in the order sealed:
+            </p>
+            <ol className="mt-2 grid gap-2 text-sm" id="linked-story">
+              {linked.map(e => (
+                <li key={e.seq} className="grid grid-cols-[3rem_1fr] gap-2">
+                  <b className="num">#{e.seq}</b>
+                  <span>
+                    <span className="text-muted">
+                      {formatDateTime(e.at)}, {e.who} · {e.propertyLabel} (decision #{e.decisionSeq}
+                      {e.decisionSeq === r.seq ? ', this one' : ''})
+                    </span>
+                    <span className="block">{e.text}</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
         <p className="mt-2 rounded-md bg-sunken px-3 py-2 text-sm">
           Where things stand when this page was opened ({formatDateTime(now)}): {statusLine(data.chain, r, now)}{' '}
           <span className="text-muted">Worked out from the records above; not part of any sealed record.</span>
