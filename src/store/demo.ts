@@ -11,8 +11,9 @@ import { seed, type AppData } from './data'
 
 // SYNTHETIC demo history, so a five-minute demo can show an occupied property
 // being ruled out, an approval waiting for a manager, a family in B&B part-way
-// through the six-week ladder, and overdue and escalated tasks, without first
-// clicking through ten screens.
+// through the six-week ladder (with "Find a move" on its page), a hotel with
+// three identical family rooms of which one is taken, and overdue and
+// escalated tasks, without first clicking through ten screens.
 //
 // Every record here is sealed by the same commands an officer uses, at
 // backdated times, with the actor of the synthetic staff member who would have
@@ -67,7 +68,12 @@ export async function seedDemo(now: IsoDateTime): Promise<AppData> {
         reason: 'Pregnant and alone at midnight; the duty manager did not answer two calls.',
       })
     ).data
-    await step(night('23:55'), 'u-ooh-1', seq, { action: 'confirm_provider', contactName: 'Night desk, Atlas Lodge', providerReference: 'AT-26-3312' })
+    await step(night('23:55'), 'u-ooh-1', seq, {
+      action: 'confirm_provider',
+      contactName: 'Night desk, Atlas Lodge',
+      providerReference: 'AT-26-3312',
+      unitReference: 'Room 3',
+    })
     await step(night('23:56'), 'u-ooh-1', seq, { action: 'offer', method: 'in_person' })
     await step(night('23:57'), 'u-ooh-1', seq, { action: 'accept' })
     await step(night('23:58'), 'u-ooh-1', seq, { action: 'check_in', checkedInOn: bnbDay })

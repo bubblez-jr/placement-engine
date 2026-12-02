@@ -193,8 +193,10 @@ export function StateChip({ state }: { state: PlacementState }) {
   return <span className={`chip ${STATE_CHIP[state]}`}>{STATE_LABEL[state]}</span>
 }
 
-export function ApprovalChip({ a }: { a: ApprovalView }) {
+export function ApprovalChip({ a, p }: { a: ApprovalView; p?: Pick<Placement, 'state'> | null }) {
   if (a.status === 'not_required') return null
+  // Waiting on a placement that has ended: there is nothing left to approve, so no chip says otherwise.
+  if ((a.status === 'awaiting' || a.status === 'out_of_hours') && p !== undefined && !approvalPending(a, p)) return null
   if (a.status === 'awaiting') return <span className="chip chip-warn">Awaiting approval</span>
   if (a.status === 'out_of_hours') return <span className="chip chip-bad">Placed out of hours: approval to follow</span>
   return (
@@ -350,7 +352,7 @@ export function PlacementActions({ p }: { p: Placement }) {
     return (
       <div className="grid gap-1">
         {done && (
-          <p role="status" className="text-sm text-good">
+          <p role="status" className="text-sm text-good" id="placement-actions-saved">
             {done}
           </p>
         )}
@@ -396,7 +398,7 @@ export function PlacementActions({ p }: { p: Placement }) {
         </p>
       )}
       {done && (
-        <p role="status" className="text-sm text-good">
+        <p role="status" className="text-sm text-good" id="placement-actions-saved">
           {done}
         </p>
       )}
@@ -604,17 +606,19 @@ export function latestRecordSeq(p: Placement): number {
 /** The planned stay as it stands, for every state (a held placement too), with how it changed. */
 export function PlannedStay({ p }: { p: Placement }) {
   const start = p.checkedInOn ?? p.startDate
-  const nights = daysBetween(start, p.currentEnd)
+  const end = p.movedOutOn ?? p.currentEnd
+  const nights = daysBetween(start, end)
   const last = p.extensions[p.extensions.length - 1]
   return (
     <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2" id="planned-stay">
       <div>
-        <dt className="eyebrow">Planned stay</dt>
+        <dt className="eyebrow">{p.movedOutOn ? 'Stay' : 'Planned stay'}</dt>
         <dd className="num mt-0.5">
           <b>
-            {formatDate(start)} to {formatDate(p.currentEnd)}
+            {formatDate(start)} to {formatDate(end)}
           </b>{' '}
           ({nights} night{nights === 1 ? '' : 's'})
+          {p.movedOutOn && p.movedOutOn !== p.currentEnd ? `. It was planned to end on ${formatDate(p.currentEnd)}.` : ''}
           {last && (
             <span className="block text-xs text-muted">
               Planned end changed {p.extensions.length === 1 ? 'once' : `${p.extensions.length} times`}, last by {last.actor.name} on {formatDateTime(last.at)}.
@@ -711,7 +715,16 @@ const ENDED_AS: Record<FollowsLink['endedAs'], string> = { refused: 'refused off
  * replaces, and the earlier offer it follows. Takes sealed links, or record
  * numbers (on the form, before anything is sealed).
  */
-export function SearchLinkNote({ transferFrom, follows }: { transferFrom?: PlacementLink | number; follows?: FollowsLink | number }) {
+export function SearchLinkNote({
+  transferFrom,
+  follows,
+  here,
+}: {
+  transferFrom?: PlacementLink | number
+  follows?: FollowsLink | number
+  /** The decision this note is on, if any: the move is told in the past tense once the household has moved here */
+  here?: number
+}) {
   const { placements } = useApp()
   const { go } = useNav()
   const label = (x: PlacementLink | number) =>
@@ -723,6 +736,8 @@ export function SearchLinkNote({ transferFrom, follows }: { transferFrom?: Place
     return st === 'refused' || st === 'cancelled' || st === 'hold_expired' ? st : null
   }
   if (transferFrom === undefined && follows === undefined) return null
+  const done = transferFrom !== undefined ? placements.find(p => p.seq === seqOf(transferFrom))?.transferredTo : undefined
+  const moved = done && here !== undefined && done.seq === here ? done : undefined
   const open = (x: PlacementLink | number) => (
     <button type="button" className="link" onClick={() => go({ view: 'decision', seq: seqOf(x) })}>
       decision #{seqOf(x)}
@@ -730,12 +745,20 @@ export function SearchLinkNote({ transferFrom, follows }: { transferFrom?: Place
   )
   return (
     <div className="callout border-accent bg-accent-soft text-sm" id="link" tabIndex={-1}>
-      {transferFrom !== undefined && (
-        <p>
-          <b>A move for the household now at {label(transferFrom)}</b> ({open(transferFrom)}). That placement stays live, and keeps its room, until the
-          household moves in to the new one. Recording that move-in closes it on the same date.
-        </p>
-      )}
+      {transferFrom !== undefined &&
+        (moved ? (
+          <p>
+            <b>
+              Moved here from {label(transferFrom)} on {formatDate(moved.on)}
+            </b>{' '}
+            ({open(transferFrom)}). That placement was closed in the same step as the move-in here.
+          </p>
+        ) : (
+          <p>
+            <b>A move for the household now at {label(transferFrom)}</b> ({open(transferFrom)}). That placement stays live, and keeps its room, until the
+            household moves in to the new one. Recording that move-in closes it on the same date.
+          </p>
+        ))}
       {follows !== undefined && (
         <p className={transferFrom !== undefined ? 'mt-1' : ''}>
           <b>

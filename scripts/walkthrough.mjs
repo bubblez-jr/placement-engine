@@ -117,7 +117,28 @@ const ukToday = (offsetDays = 0) => {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d)
 }
 const submitIn = async (page, formId) => page.click(`#${formId} button[type="submit"]`)
-const sealed = async page => page.waitForSelector('text=/Saved as record #\\d+/')
+// A step is sealed when its form closes and the saved line shows (not an earlier line still on screen).
+const sealed = async page => {
+  await page.waitForSelector('#placement-step', { state: 'detached' })
+  await page.waitForSelector('#placement-actions-saved')
+}
+// Change the planned end through the real form. Returns what the officer sees: the saved line, or the refusal next to the field.
+const changeEnd = async (page, date, reason = 'Settled home offer moved by the landlord.') => {
+  await page.click('#extend-stay')
+  await page.fill('#ext-newEnd', date)
+  await page.fill('#ext-reason', reason)
+  await submitIn(page, 'extend-form')
+  await page.waitForSelector('#extend-saved, #ext-newEnd-error, #ext-reason-error')
+  const saved = await page.locator('#extend-saved').count()
+  if (saved) return { saved: await page.textContent('#extend-saved'), planned: await page.textContent('#planned-stay') }
+  const error = (await page.locator('#ext-newEnd-error, #ext-reason-error').allTextContents()).join(' ')
+  await page.click('#extend-form button:has-text("Cancel")')
+  return { error }
+}
+const ukShort = iso => {
+  const d = new Date(`${iso}T12:00:00Z`)
+  return `${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]} ${d.getUTCFullYear()}`
+}
 const answerAll = async (page, subject, answer = 'yes', except = {}) => {
   for (const q of ['wheelchair_accessible', 'step_free', 'ground_floor_or_lift', 'adapted_bathroom', 'assistance_dog', 'equipment_or_carer']) {
     const a = except[q] ?? answer
@@ -232,16 +253,28 @@ await page.fill('#pl-contactName', 'Mo Patel, Northside Lettings')
 await page.fill('#pl-providerReference', 'NL-2611-04')
 await submitIn(page, 'placement-step')
 await sealed(page)
+// A.1: the planned end changes in every live state, shortened and extended, and the page says so
+const endChecks = []
+const endIn = async (state, i) => {
+  const longer = await changeEnd(page, ukToday(200 + i))
+  const shorter = await changeEnd(page, ukToday(150 + i))
+  endChecks.push(!!longer.saved && !!shorter.saved && shorter.planned.includes(ukShort(ukToday(150 + i))) && /Saved as record #\d+/.test(shorter.saved))
+}
+await endIn('provider_confirmed', 1)
 await page.click('#act-offer')
 await page.check('#pl-method-phone')
 await submitIn(page, 'placement-step')
 await sealed(page)
+await endIn('offered', 2)
 await page.click('#act-accept')
 await submitIn(page, 'placement-step')
 await sealed(page)
+await endIn('accepted', 3)
 await page.click('#act-check_in')
 await submitIn(page, 'placement-step')
 await sealed(page)
+await endIn('checked_in', 4)
+expect('plannedEndChangesInEveryLaterState', endChecks.length === 4 && endChecks.every(Boolean))
 await shot(page, '12c-placement-moved-in.png')
 await page.click('#act-move_out')
 await page.fill('#pl-moveReason', 'Offered a council tenancy')
@@ -608,6 +641,257 @@ await np.waitForSelector('text=Placement options')
 expect('notConfiguredSaysSo', (await np.getAttribute('#journey-source', 'data-fallback')) === 'not_configured' && travelCalls === 0)
 await np.locator('#journey-source').screenshot({ path: out('64-journeys-not-switched-on.png') })
 
+// ---------- V3 phase A: planned end, task counts, room quantities, transfers, refusals, cancellations, imports ----------
+const { page: v3 } = await open({ viewport: { width: 1360, height: 900 } }, 'v3')
+await v3.goto(url)
+await signIn(v3, 'u-ta-1')
+const openCase = async (pg, ref) => {
+  await pg.click('#nav-home')
+  await pg.click(`tbody tr:has-text("${ref}")`)
+  await pg.waitForSelector('#placement')
+}
+
+// A.1 on the seeded placements: a held one waiting for approval, and the family in B&B
+await openCase(v3, 'HN-26-0471')
+let r1 = await changeEnd(v3, ukToday(90))
+expect('heldPlacementShowsChangedEnd', /Planned end changed from .* to /.test(r1.saved ?? '') && r1.planned.includes(ukShort(ukToday(90))))
+r1 = await changeEnd(v3, ukToday(60))
+expect('heldPlacementShortened', !!r1.saved && r1.planned.includes(ukShort(ukToday(60))))
+await v3.click('#extend-stay')
+await v3.fill('#ext-reason', 'Checking the same date is refused.')
+await submitIn(v3, 'extend-form')
+await v3.waitForSelector('#ext-newEnd-error')
+expect('sameEndRefusedNextToField', /already the planned end\. Choose a different date/.test(await v3.textContent('#ext-newEnd-error')))
+await v3.fill('#ext-newEnd', ukToday(-1))
+await v3.waitForSelector('#ext-newEnd-error:has-text("must be after the stay starts")')
+await v3.locator('#placement').screenshot({ path: out('90-planned-end-refused.png') })
+await v3.click('#extend-form button:has-text("Cancel")')
+await openCase(v3, 'HN-26-0412')
+await v3.click('#extend-stay')
+await v3.fill('#ext-newEnd', ukToday(40))
+await v3.waitForSelector('#extend-form >> text=past the six-week limit')
+expect('sixWeekWarningBeforeSaving', true)
+await v3.locator('#placement').screenshot({ path: out('91-planned-end-six-week-warning.png') })
+await v3.fill('#ext-newEnd', ukToday(-2))
+await v3.fill('#ext-reason', 'They told us they left last week.')
+await submitIn(v3, 'extend-form')
+await v3.waitForSelector('#ext-newEnd-error')
+expect('pastEndRefusedSaysWhatToDo', /record the move-out instead/.test(await v3.textContent('#ext-newEnd-error')))
+await v3.click('#extend-form button:has-text("Cancel")')
+expect('seededBnbShowsRoom', await v3.locator('#planned-stay >> text=Room 3').isVisible())
+expect('findMoveOnSeededBnb', await v3.locator('#find-move').isVisible())
+await shot(v3, '92-bnb-find-a-move.png')
+
+// Room quantities: Atlas Lodge has three rooms; the seeded family has one
+await v3.click('#nav-properties')
+const atlasCell = v3.locator('[data-occupancy="P04"]')
+expect('multiRoomPartlyTaken', /2 of 3 rooms free today/.test(await atlasCell.textContent()))
+const placeAtAtlas = async ref => {
+  await v3.click('#nav-home')
+  await v3.click('text=Single adult on dialysis, working')
+  await v3.fill('#caseRef', ref)
+  await v3.fill('#needFrom', ukToday(0))
+  await v3.click('button:has-text("Find placements")')
+  await v3.waitForSelector('text=Placement options')
+  await v3.click('text=Review and record decision')
+  await v3.click('label:has-text("Atlas Lodge, family rooms")')
+  if (await v3.locator('#reason').count()) {
+    await v3.selectOption('#reason', 'household_preference')
+    await v3.fill('#reasonText', 'He asked for Atlas Lodge: his sister lives on the same road and drives him to dialysis.')
+  }
+  await v3.check('#confirm')
+  await v3.click('button:has-text("Record decision")')
+  await v3.waitForSelector('#placement')
+}
+await placeAtAtlas('HN-26-0601')
+await placeAtAtlas('HN-26-0602')
+await v3.click('#nav-properties')
+expect('multiRoomFull', /0 of 3 rooms free today/.test(await atlasCell.textContent()))
+await atlasCell.scrollIntoViewIfNeeded()
+await shot(v3, '93-properties-rooms-full.png')
+await v3.click('#nav-home')
+await v3.click('text=Single adult on dialysis, working')
+await v3.fill('#caseRef', 'HN-26-0603')
+await v3.fill('#needFrom', ukToday(0))
+await v3.click('button:has-text("Find placements")')
+await v3.waitForSelector('text=Placement options')
+await v3.click('text=Show every ruled-out property and why')
+const fullMsg = v3.locator('text=/All 3 rooms are taken from/').first()
+expect('fullPropertyRuledOutWithCount', await fullMsg.isVisible())
+expect('fullMessageSaysNothingAboutOthers', !/HN-26-060[12]/.test(await fullMsg.textContent()))
+await fullMsg.scrollIntoViewIfNeeded()
+await v3.locator('section.panel:has(h2:has-text("Ruled out by the checks"))').screenshot({ path: out('94-rooms-full-ruled-out.png') })
+
+// A cancellation frees a room at once, and closes the placement's tasks with a note
+await openCase(v3, 'HN-26-0601')
+await v3.click('#act-cancel')
+await v3.fill('#pl-cancelReason', 'Provider rang: the room has a leak.')
+await submitIn(v3, 'placement-step')
+await v3.waitForSelector('#placement >> text=Provider rang: the room has a leak.')
+expect('cancelledPlacementCannotBeActedOn', (await v3.locator('#act-confirm_provider, #extend-stay').count()) === 0)
+expect('cancelledTasksClosedWithNote', await v3.locator('#tasks >> text=/Nothing left to approve: the placement was cancelled/').first().isVisible())
+await shot(v3, '95-placement-cancelled.png')
+await v3.click('#nav-properties')
+expect('cancellationFreesRoom', /1 of 3 rooms free today/.test(await atlasCell.textContent()))
+
+// Property import while two of Atlas Lodge's rooms are taken: errors with row numbers, a refused shrink, then a good file
+await switchUser(v3, 'u-sup-1')
+await v3.click('#nav-properties')
+const HEAD = 'id,label,lat,lng,district,brma,bedrooms,nightly,available_from,units'
+await v3.fill(
+  '#csv',
+  [
+    HEAD,
+    'X1,Test flat,51.55,0.02,Demo Borough,Inner East London,two,90,2026-11-01,1',
+    'X2,Test rooms,51.55,0.02,Demo Borough,Inner East London,1,60,2026-11-01,0',
+  ].join('\n'),
+)
+await v3.click('button:has-text("Import")')
+await v3.waitForSelector('#import-errors')
+expect(
+  'importErrorsHaveRowNumbers',
+  /Row 2 \(X1\): bedrooms/.test(await v3.textContent('#import-errors')) && /Row 3 \(X2\): units/.test(await v3.textContent('#import-errors')),
+)
+await v3.locator('#import-result').screenshot({ path: out('102-import-errors.png') })
+await v3.fill('#csv', [HEAD, 'P04,Atlas Lodge,51.544,0.012,Demo Borough,Inner East London,2,85,2026-09-01,1'].join('\n'))
+await v3.click('button:has-text("Import")')
+await v3.waitForSelector('#import-errors')
+expect(
+  'importShrinkRefused',
+  /the file gives 1 room, but 2 rooms are held, booked or lived in on .* Keep at least 2/.test(await v3.textContent('#import-errors')),
+)
+await v3.locator('#import-result').screenshot({ path: out('103-import-shrink-refused.png') })
+await v3.fill('#csv', [HEAD, 'X9,Riverside studios,51.55,0.02,Demo Borough,Inner East London,1,70,2026-11-01,4'].join('\n'))
+await v3.click('button:has-text("Import")')
+await v3.waitForSelector('#import-result >> text=Imported: 1 added')
+expect('goodImportAddsUnits', /4 of 4 units free today/.test(await v3.locator('[data-occupancy="X9"]').textContent()))
+await switchUser(v3, 'u-ta-1')
+
+// A refused offer, then a new search linked to it
+await v3.click('#nav-home')
+await v3.click('text=Single adult on dialysis, working')
+await v3.fill('#caseRef', 'HN-26-0604')
+await v3.fill('#needFrom', ukToday(0))
+await v3.click('button:has-text("Find placements")')
+await v3.waitForSelector('text=Placement options')
+await v3.click('text=Review and record decision')
+await v3.check('#confirm')
+await v3.click('button:has-text("Record decision")')
+await v3.waitForSelector('#placement')
+if (await v3.isDisabled('#act-confirm_provider')) {
+  await v3.click('#out-of-hours')
+  await v3.fill('#ooh-reason', 'He is at the desk with nowhere to sleep tonight; no manager free.')
+  await submitIn(v3, 'ooh-form')
+  await v3.waitForSelector('#ooh-banner')
+}
+await v3.click('#act-confirm_provider')
+await v3.fill('#pl-contactName', 'Mo Patel, Northside')
+await v3.fill('#pl-providerReference', 'NL-0604')
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+await v3.click('#act-offer')
+await v3.check('#pl-method-phone')
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+await v3.click('#act-refuse')
+await v3.fill('#pl-householdReason', 'Two buses from the dialysis unit; he cannot do that three times a week.')
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+expect('refusalGoesToManager', await v3.locator('#tasks >> text=Review the household’s refusal').isVisible())
+expect('searchAgainOffered', await v3.locator('#search-again').isVisible())
+await shot(v3, '96-refused-search-again.png')
+await v3.click('#search-again')
+await v3.waitForSelector('#link')
+expect('linkedSearchKeepsCase', (await v3.inputValue('#caseRef')) === 'HN-26-0604' && (await v3.getAttribute('#caseRef', 'readonly')) !== null)
+await v3.click('button:has-text("Find placements")')
+await v3.waitForSelector('text=Placement options')
+expect('linkedResultsSayAfterRefusal', await v3.locator('#link >> text=After the refused offer').isVisible())
+await v3.click('text=Review and record decision')
+await v3.check('#confirm')
+await v3.click('button:has-text("Record decision")')
+await v3.waitForSelector('#placement')
+expect('decisionRecordsTheRefusalLink', await v3.locator('#link >> text=After the refused offer').isVisible())
+
+// A full transfer out of the seeded B&B placement
+await openCase(v3, 'HN-26-0412')
+await v3.click('#find-move')
+await v3.waitForSelector('#link')
+expect('moveFormLinked', await v3.locator('#link >> text=A move for the household now at Atlas Lodge, family rooms').isVisible())
+expect('moveNotFlaggedAsDuplicate', (await v3.locator('text=/already has a placement recorded/').count()) === 0)
+await shot(v3, '97-find-a-move-form.png')
+// The self-contained flats on the books are free from tomorrow: the officer sets the date and searches.
+await v3.fill('#needFrom', ukToday(1))
+await v3.click('button:has-text("Find placements")')
+await v3.waitForSelector('text=Placement options')
+const moveTo = await v3.locator('text=/is recommended\\./').first().textContent()
+await v3.click('text=Review and record decision')
+await v3.check('#confirm')
+await v3.click('button:has-text("Record decision")')
+await v3.waitForSelector('#placement')
+expect('moveDecisionLinked', await v3.locator('#link >> text=A move for the household now at Atlas Lodge').isVisible())
+if (await v3.isDisabled('#act-confirm_provider')) {
+  await v3.click('#out-of-hours')
+  await v3.fill('#ooh-reason', 'Six-week limit is close; the manager is on leave until Monday.')
+  await submitIn(v3, 'ooh-form')
+  await v3.waitForSelector('#ooh-banner')
+}
+await v3.click('#act-confirm_provider')
+await v3.fill('#pl-contactName', 'Leasing team')
+await v3.fill('#pl-providerReference', 'PSL-0412')
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+await v3.click('#act-offer')
+await v3.check('#pl-method-phone')
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+await v3.click('#act-accept')
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+await v3.click('#act-check_in')
+expect('moveInSaysItClosesTheOld', await v3.locator('#placement-step >> text=also closes the placement at Atlas Lodge').isVisible())
+await submitIn(v3, 'placement-step')
+await sealed(v3)
+await shot(v3, '98-transfer-moved-in.png')
+await v3.click('#link button:has-text("decision #")')
+await v3.waitForSelector('#move-panel')
+expect('oldPlacementClosedByTransfer', /Moved to .* on /.test(await v3.textContent('#move-panel')))
+expect('moveOnPlanCompleted', await v3.locator('#shared >> text=Move-on plan completed').isVisible())
+expect('sixWeekCountStopped', await v3.locator('#shared-stay-counter >> text=/moved out/').isVisible())
+await shot(v3, '99-transfer-old-closed.png')
+await v3.click('text=Open the audit pack')
+await v3.waitForSelector('#linked-story')
+expect('auditPackTellsTransferAsOneStory', (await v3.locator('#linked-story >> text=a transfer, recorded with the move-in there').count()) === 1)
+await v3.locator('#linked-story').scrollIntoViewIfNeeded()
+await shot(v3, '100-audit-pack-transfer.png')
+void moveTo
+
+// Task counts agree across the menu, the overview and the Tasks screen, for the manager
+await switchUser(v3, 'u-mgr-1')
+const rail = (await v3.getAttribute('#nav-tasks', 'aria-label')) ?? ''
+const [, railOpen, railOverdue] = rail.match(/(\d+) open(?:, (\d+) overdue)?/) ?? []
+await v3.click('#nav-home')
+const homeOpen = await v3.locator('.stat:has-text("My open tasks") .stat-value').textContent()
+const homeSub = await v3.locator('.stat:has-text("My open tasks")').textContent()
+await v3.click('#nav-tasks')
+const tile = async k => Number(await v3.locator(`#task-count-${k} .stat-value`).textContent())
+const counts = { open: await tile('open'), overdue: await tile('overdue'), escalated: await tile('escalated') }
+expect(
+  'taskCountsAgreeAcrossScreens',
+  Number(railOpen) === counts.open &&
+    Number(railOverdue ?? 0) === counts.overdue &&
+    Number(homeOpen) === counts.open &&
+    homeSub.includes(`${counts.overdue} overdue`),
+)
+expect('escalatedCountedAsOverdue', counts.escalated > 0 && counts.overdue >= counts.escalated)
+await v3.click('#tasks-filter-late')
+expect('overdueFilterMatchesCount', (await v3.locator('[data-task]').count()) === counts.overdue)
+await v3.click('#tasks-filter-open')
+await shot(v3, '101-tasks-counts.png')
+
+await v3.click('#nav-audit')
+await v3.click('section >> button:has-text("Check every seal")')
+expect('v3ChainVerifies', await v3.locator('text=/All \\d+ records intact/').isVisible())
+
 // ---------- Dark mode ----------
 const { page: dp } = await open({ viewport: { width: 1360, height: 900 }, colorScheme: 'dark' }, 'dark')
 await dp.goto(url)
@@ -641,6 +925,17 @@ await dp.waitForSelector('#shared-stay-counter')
 await shot(dp, '37-placement-bnb-dark.png')
 await dp.click('#nav-properties')
 await shot(dp, '38-properties-dark.png')
+await dp.click('#nav-home')
+await dp.click('tbody tr:has-text("HN-26-0412")')
+await dp.waitForSelector('#find-move')
+await dp.click('#extend-stay')
+await dp.fill('#ext-newEnd', ukToday(40))
+await dp.waitForSelector('#extend-form >> text=past the six-week limit')
+await dp.locator('#placement').screenshot({ path: out('104-placement-move-extend-dark.png') })
+await dp.click('#extend-form button:has-text("Cancel")')
+await dp.click('#find-move')
+await dp.waitForSelector('#link')
+await shot(dp, '105-find-a-move-dark.png')
 
 // ---------- Phone ----------
 const { page: pp } = await open({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }, 'phone')
@@ -711,6 +1006,23 @@ await measure()
 await shot(pp, '49-approvals-phone.png')
 await pp.click('#nav-properties')
 await measure()
+await shot(pp, '106-properties-phone.png')
+await pp.click('#nav-home')
+await pp.click('tbody tr:has-text("HN-26-0412")')
+await pp.waitForSelector('#find-move')
+await pp.click('#extend-stay')
+await pp.fill('#ext-newEnd', ukToday(40))
+await pp.waitForSelector('#extend-form >> text=past the six-week limit')
+await measure()
+await pp.locator('#placement').screenshot({ path: out('107-placement-move-extend-phone.png') })
+await pp.click('#extend-form button:has-text("Cancel")')
+await pp.click('#find-move')
+await pp.waitForSelector('#link')
+await measure()
+await shot(pp, '108-find-a-move-phone.png')
+await pp.click('#nav-tasks')
+await measure()
+await pp.locator('.panel:has(#task-count-open)').screenshot({ path: out('109-task-counts-phone.png') })
 
 // Phase 3 on a phone, in the hosted build: journey source, a place by postcode, an import, the subsidy table, exports
 const { ctx: phctx, page: ph } = await open({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, acceptDownloads: true }, 'phone-hosted')

@@ -29,7 +29,7 @@ function complianceStatus(p: Property, req: string[], today: Date): { cls: strin
 function OccupancyCell({ property, periods, today }: { property: Property; periods: OccupiedPeriod[]; today: string }) {
   const { go } = useNav()
   const { free, units } = freeUnitsOn(periods, property, today)
-  const summary = units === 1 ? (free === 1 ? 'Free today' : 'Taken today') : `${free} of ${units} ${unitNoun(property, units)} free today`
+  const summary = units === 1 ? (free === 1 ? 'Free' : 'Taken today') : `${free} of ${units} ${unitNoun(property, units)} free today`
   return (
     <div className="grid gap-1" data-occupancy={property.id}>
       <span className={`text-sm ${free === 0 ? 'font-semibold text-bad' : periods.length ? 'font-semibold' : 'text-muted'}`}>{summary}</span>

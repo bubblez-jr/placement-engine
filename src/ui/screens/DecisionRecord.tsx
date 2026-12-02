@@ -230,7 +230,7 @@ Contact: ${by.name}, ${ruleset.councilName}`
             {prop ? ` · ${prop.address}` : ''}
           </span>
           {placement && <StateChip state={placement.state} />}
-          <ApprovalChip a={approval} />
+          <ApprovalChip a={approval} p={placement} />
           {isSeeded(r) && <span className="chip chip-outline">Seeded demo history</span>}
         </span>
       </PageHeader>
@@ -255,7 +255,9 @@ Contact: ${by.name}, ${ruleset.councilName}`
         </p>
       )}
 
-      {(placement?.transferFrom || placement?.follows) && <SearchLinkNote transferFrom={placement.transferFrom} follows={placement.follows} />}
+      {(placement?.transferFrom || placement?.follows) && (
+        <SearchLinkNote transferFrom={placement.transferFrom} follows={placement.follows} here={placement.seq} />
+      )}
 
       {placement && (
         <Section
@@ -263,7 +265,11 @@ Contact: ${by.name}, ${ruleset.councilName}`
           id="placement"
           aside={
             <span className="num text-sm">
-              {placement.state === 'held' ? holdText(placement, now) : `Planned ${formatDate(placement.startDate)} to ${formatDate(placement.currentEnd)}`}
+              {placement.state === 'held'
+                ? holdText(placement, now)
+                : placement.movedOutOn
+                  ? `Moved out ${formatDate(placement.movedOutOn)}`
+                  : `Planned ${formatDate(placement.checkedInOn ?? placement.startDate)} to ${formatDate(placement.currentEnd)}`}
             </span>
           }
         >

@@ -5,6 +5,8 @@ import { renderAuditPdf } from '../src/pdf/AuditPdf'
 import { SCENARIOS } from '../src/data/households'
 import { STAFF } from '../src/data/staff'
 import { sharedStayDay } from '../src/engine/placement'
+import { freeUnitsOn, occupancyOf } from '../src/engine/occupancy'
+import { canFindMove } from '../src/engine/transfer'
 import { cmdSearch } from '../src/store/commands'
 import { activeRulesetOf } from '../src/store/data'
 import { seedDemo } from '../src/store/demo'
@@ -23,6 +25,13 @@ describe('seeded demo history', async () => {
     expect(await verifyChain(d.chain)).toEqual({ ok: true, checked: d.chain.length })
     expect(d.chain.every(isSeeded)).toBe(true)
     expect(d.chain.every(r => r.snapshot.notes.some(n => n.startsWith('SYNTHETIC DEMO DATA')))).toBe(true)
+  })
+  it('a three-room B&B partly taken: the family has room 3, two rooms are free, and "Find a move" is open on its placement', () => {
+    const atlas = d.properties.find(p => p.id === 'P04')!
+    expect(freeUnitsOn(occupancyOf(placements, NOW), atlas, '2026-11-18')).toMatchObject({ free: 2, units: 3 })
+    const bnb = placements.find(p => p.caseRef === 'HN-26-0412')!
+    expect(bnb.unitReference).toBe('Room 3')
+    expect(canFindMove(bnb, placements)).toEqual({ ok: true })
   })
   it('a family in B&B on day 31 of 42, with the ladder part-way: three reviews done, the manager step escalated', () => {
     const bnb = placements.find(p => p.caseRef === 'HN-26-0412')!
