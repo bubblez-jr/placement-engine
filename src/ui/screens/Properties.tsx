@@ -4,6 +4,7 @@ import { useNav } from '../../store/nav'
 import { formatDate, formatShortDate, formatUkTimeOn, hoursBetween, parseDate, ukDate } from '../../engine/dates'
 import type { OccupiedPeriod } from '../../engine/occupancy'
 import { InAppOnly, TaskList } from '../placement'
+import { countsText, taskCounts } from '../../engine/tasks'
 import { requiredCompliance } from '../../engine/gates'
 import { parsePropertiesCsv, propertiesToCsv } from '../../data/csv'
 import type { Property } from '../../engine/types'
@@ -145,7 +146,7 @@ export function Properties() {
       {!canConfirm.ok && <NotAllowed reason={canConfirm.reason} />}
 
       <Section
-        title={`Supply and compliance tasks (${supplyTasks.length} open)`}
+        title={`Supply and compliance tasks (${countsText(taskCounts(supplyTasks))})`}
         description="Certificates expiring within 60 days, and availability ending during a placement."
         flush
       >

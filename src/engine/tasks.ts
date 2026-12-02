@@ -411,6 +411,45 @@ export function deriveTasks(input: TaskInput): Task[] {
   return tasks.sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id))
 }
 
+// ---------- Counting ----------
+
+/** Every task count in the product, from one definition. */
+export interface TaskCounts {
+  /** Open tasks (not done, not cancelled) */
+  open: number
+  /** Open and due within the policy's due-soon window, not yet overdue */
+  dueSoon: number
+  /** Open and past the due time, including escalated ones: an escalated task is overdue by definition */
+  overdue: number
+  /** The overdue tasks that have also been raised to a manager */
+  escalated: number
+}
+
+/** Open and past its due time (escalated or not). */
+export function isOverdue(t: Task): boolean {
+  return t.status === 'open' && (t.escalation === 'overdue' || t.escalation === 'escalated')
+}
+
+/**
+ * The one way tasks are counted: the Tasks summary, the menu badge, the
+ * overview, and the counts on a placement or the properties screen all use
+ * this. Escalated is a subset of overdue, never a separate bucket.
+ */
+export function taskCounts(tasks: Task[]): TaskCounts {
+  const open = tasks.filter(t => t.status === 'open')
+  return {
+    open: open.length,
+    dueSoon: open.filter(t => t.escalation === 'due_soon').length,
+    overdue: open.filter(isOverdue).length,
+    escalated: open.filter(t => t.escalation === 'escalated').length,
+  }
+}
+
+/** "3 open, 2 overdue" for headings and accessible names. */
+export function countsText(c: TaskCounts): string {
+  return `${c.open} open${c.overdue ? `, ${c.overdue} overdue` : ''}`
+}
+
 // ---------- Who sees what ----------
 
 export function ownerLabel(o: TaskOwner): string {

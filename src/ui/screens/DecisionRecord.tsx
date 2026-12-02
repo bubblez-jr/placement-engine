@@ -38,6 +38,7 @@ import { OVERRIDE_REASONS } from './Decide'
 import { ErrorSummary, NotAllowed, PageHeader, Section } from '../bits'
 import { Icon } from '../icons'
 import { quoted } from '../../engine/text'
+import { countsText, taskCounts } from '../../engine/tasks'
 import { ConsentFields, ConsentText } from '../consent'
 
 function CopyBox({ id, text }: { id: string; text: string }) {
@@ -303,7 +304,7 @@ Contact: ${by.name}, ${ruleset.councilName}`
         </Section>
       )}
 
-      <Section title={`Tasks (${myTasks.filter(t => t.status === 'open').length} open)`} id="tasks" flush>
+      <Section title={`Tasks (${countsText(taskCounts(myTasks))})`} id="tasks" flush>
         <TaskList tasks={myTasks} showCase={false} empty="No tasks for this decision." />
       </Section>
 

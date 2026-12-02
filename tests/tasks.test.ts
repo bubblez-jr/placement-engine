@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PLACEMENT_POLICY } from '../src/engine/policy'
 import { foldApproval, foldPlacement, type Placement, type PlacementBase } from '../src/engine/placement'
-import { deriveTasks, dueText, escalationOf, escalationTarget, isMine, kindOfTaskId, type CaseFacts, type Task, type TaskInput } from '../src/engine/tasks'
+import {
+  countsText,
+  deriveTasks,
+  dueText,
+  escalationOf,
+  escalationTarget,
+  isMine,
+  isOverdue,
+  kindOfTaskId,
+  taskCounts,
+  type CaseFacts,
+  type Task,
+  type TaskInput,
+} from '../src/engine/tasks'
 import { defaultRuleset } from '../src/data/ruleset'
 import { seedProperties } from '../src/data/properties'
 import type { ActorRef, EventFact, PlacementState, Property } from '../src/engine/types'
@@ -248,5 +261,53 @@ describe('where tasks come from', () => {
     const live = ordinary('checked_in', { propertyId: target.propertyId!, plannedEnd: '2027-06-01' })
     const withLive = deriveTasks(input(now, [caseOf(live)], [], props)).find(t => t.id === target.id)!
     expect(withLive).toMatchObject({ urgent: true, seq: 3, caseRef: 'HN-BNB' })
+  })
+})
+
+describe('task counts: one definition (A.2)', () => {
+  // A task due at 17:00 UK on Tue 3 Nov 2026 (GMT): due soon from 17:00 on 2 Nov, overdue at 17:00 on 3 Nov, escalated from 17:00 on 5 Nov.
+  const DUE = '2026-11-03T17:00:00.000Z'
+  const task = (id: string, due = DUE, status: Task['status'] = 'open'): Task => ({
+    id: `s208:${id}`,
+    kind: 's208',
+    title: `Task ${id}`,
+    basis: '',
+    owner: { kind: 'role', role: 'ta_officer' },
+    due,
+    urgent: false,
+    status,
+    escalation: 'none',
+    reassignments: [],
+  })
+  const at = (now: string, tasks: Task[]) => tasks.map(t => (t.status === 'open' ? { ...t, escalation: escalationOf(t.due, now, policy) } : t))
+  it('each boundary, at fixed times', () => {
+    const one = [task('1')]
+    expect(taskCounts(at('2026-11-02T16:59:59.999Z', one))).toEqual({ open: 1, dueSoon: 0, overdue: 0, escalated: 0 })
+    expect(taskCounts(at('2026-11-02T17:00:00.000Z', one))).toEqual({ open: 1, dueSoon: 1, overdue: 0, escalated: 0 })
+    expect(taskCounts(at('2026-11-03T16:59:59.999Z', one))).toEqual({ open: 1, dueSoon: 1, overdue: 0, escalated: 0 })
+    expect(taskCounts(at('2026-11-03T17:00:00.000Z', one))).toEqual({ open: 1, dueSoon: 0, overdue: 1, escalated: 0 })
+    expect(taskCounts(at('2026-11-05T16:59:59.999Z', one))).toEqual({ open: 1, dueSoon: 0, overdue: 1, escalated: 0 })
+    expect(taskCounts(at('2026-11-05T17:00:00.000Z', one))).toEqual({ open: 1, dueSoon: 0, overdue: 1, escalated: 1 })
+  })
+  it('regression: escalated tasks are overdue (the Tasks screen showed "Overdue 0, Escalated 3")', () => {
+    const list = at('2026-11-09T10:00:00.000Z', [
+      task('a'),
+      task('b'),
+      task('c'), // three days and more overdue: escalated
+      task('d', '2026-11-09T17:00:00.000Z'),
+      task('e', '2026-11-10T09:00:00.000Z'), // due soon
+      task('f', '2026-11-20T17:00:00.000Z'),
+      task('g', DUE, 'done'),
+      task('h', DUE, 'cancelled'),
+    ])
+    const c = taskCounts(list)
+    expect(c).toEqual({ open: 6, dueSoon: 2, overdue: 3, escalated: 3 })
+    expect(c.escalated).toBeLessThanOrEqual(c.overdue)
+    expect(list.filter(isOverdue).map(t => t.id)).toEqual(['s208:a', 's208:b', 's208:c'])
+    expect(countsText(c)).toBe('6 open, 3 overdue')
+    expect(countsText(taskCounts([]))).toBe('0 open')
+  })
+  it('closed tasks are never counted, whatever their due time', () => {
+    expect(taskCounts([task('x', DUE, 'done'), task('y', DUE, 'cancelled')])).toEqual({ open: 0, dueSoon: 0, overdue: 0, escalated: 0 })
   })
 })
