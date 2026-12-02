@@ -1,0 +1,178 @@
+# V3 build spec: from demo to pilot-ready (Spenser's second review, 2 Dec 2026)
+
+Spenser confirmed the main booking journey works and listed what remains. This spec turns his list into buildable work. It is the source of truth for the V3 build; if code and spec disagree, fix one of them in the same commit.
+
+Read first: `CLAUDE.md`, `README.md`, `docs/HOW-IT-DECIDES.md`, `docs/ARCHITECTURE.md`, `docs/PILOT-READINESS.md`, and `docs/specs/v2-officer-feedback.md` (its ground rules still apply).
+
+## Spenser's list and where each item lands
+
+| #   | His point                                                                                        | Phase | Can code finish it?                                                               |
+| --- | ------------------------------------------------------------------------------------------------ | ----- | --------------------------------------------------------------------------------- |
+| 1   | Changing the planned end date failed                                                             | A     | Yes                                                                               |
+| 2   | Check the overdue task counter                                                                   | A     | Yes                                                                               |
+| 3   | Hotel room quantities, property imports, cancellations, refusals and transfers need full testing | A     | Yes (quantities and transfers are also new features)                              |
+| 4   | Proper secure staff logins and a shared database                                                 | B     | Built and tested locally; going live needs a Supabase project and keys from Jorge |
+| 5   | Confirm two officers cannot book the same property simultaneously                                | B     | Yes, proven against a real Postgres                                               |
+| 6   | Separation of each council's data                                                                | B     | Yes, proven by tests; a penetration test is still a pilot step                    |
+| 7   | Email reminders for outstanding tasks                                                            | C     | Built and tested with a stand-in sender; sending needs an email key and domain    |
+| 8   | Real journey times                                                                               | C     | Moved behind sign-in in hosted mode; switching on still needs a TravelTime key    |
+| 9   | Council-approved accommodation and figures database                                              | C     | Shared storage and imports yes; the data itself comes from the council            |
+| 10  | Security, accessibility, backups tested and confirmed                                            | D     | Automated checks and drills yes; independent testing remains                      |
+| 11  | Legal notices and emergency placement approvals need specialist validation                       | D     | No: we prepare the pack a solicitor reviews                                       |
+
+## Ground rules
+
+- Everything in `CLAUDE.md` and the V2 ground rules holds: pure deterministic engine, rules enforced in the engine and the store (now also the server), append-only backward-compatible chain, no invented facts, honest limits, the design system, accessibility, tests for every rule.
+- **The demo must keep working exactly as it does.** placement.book-flo.com runs in demo mode (browser storage, demo sign-in). Nothing in this build may change demo-mode behaviour except the fixes and features in Phase A. Hosted mode is switched on only by configuration; with no configuration the app is the demo.
+- **Never claim a confirmation we did not perform.** "Tested" means an automated test or a recorded drill in this repo. Things only a person or a third party can confirm (a solicitor, a penetration tester, a screen-reader user, the live hosting settings) are listed as open in `docs/GO-LIVE-CHECKLIST.md`, with who must do them.
+- Work on branch `v3-pilot-readiness`. Never commit to or push `main`.
+- Done for a phase = `npm run check`, `npm run build`, `npm run build:demo`, `npm run walkthrough` (overflow 0, no console errors, all checks) and any new suites all pass; screenshots looked at; docs updated; small commits that each typecheck and pass tests; pushed.
+
+## Phase A: fixes and the booking edge cases (points 1, 2, 3)
+
+### A.1 Changing the planned end date failed
+
+Reproduce before fixing. Drive "Change the planned end" through the real UI for a placement in every live state (held, provider confirmed, offered, accepted, moved in; with and without a pending approval; self-contained and B&B; seeded history and a fresh placement; shortening and extending; on the hosted build and the single-file demo build). Find every way it fails or looks like it failed (an error that is wrong, an error that is right but unclear, a save that works but shows no confirmation, a control that does nothing). Fix the cause, add a regression test at the engine or store level and a walkthrough check, and write up what the failure was in the commit message. If more than one cause is found, fix them all. If it cannot be reproduced, say so plainly and add the walkthrough coverage anyway.
+
+Whatever the cause, a refused change must say in plain words why and what the officer can do instead, next to the field.
+
+### A.2 The overdue task counter
+
+On the Tasks screen an escalated task is, by definition, overdue, yet the summary showed "Overdue 0, Escalated 3" for three tasks that were days overdue. Audit every task count in the product (the Tasks summary tiles, the rail badge, the Overview tile and "my tasks", the Approvals badge, per-placement and per-property counts) against one definition, in one tested pure function: open, due soon, overdue (past due, including escalated), and escalated (a subset of overdue). Make the labels say what they count. Add tests with fixed `now` values at each boundary.
+
+### A.3 Hotel and B&B room quantities
+
+A provider often offers several identical rooms. Model that instead of one row per room.
+
+- A property has `units` (whole number, default 1): identical rooms or flats of that description.
+- Occupancy counts units: a property is ruled out only when every unit is held or occupied for some part of the requested stay. Messages say how many are taken and when one frees up, with nothing about other households.
+- The decide-time re-check uses the same count. Holds, expiries, refusals, cancellations, move-outs and changed end dates all free or take a unit correctly.
+- Provider confirmation can record the room or unit reference the provider gives.
+- The properties screen shows "3 of 5 free today" and who holds each unit by case reference. CSV import and export gain a `units` column (absent means 1; reject 0, negatives, fractions and absurd values).
+- Reducing `units` below the number currently held or occupied is refused with a clear reason.
+- Old data has no `units`: it reads as 1. Sealed records are never edited.
+
+### A.4 Transfers
+
+Moving a household from one placement to another (out of B&B into self-contained, or away from a problem) is the normal end of an emergency placement.
+
+- From a live placement, "Find a move" starts a new search for the same case, pre-filled from the sealed household details for the officer to review and update, and linked to the placement it replaces.
+- The new decision records the link. The old placement stays live (and keeps its room) until the household has actually moved.
+- When the household moves in to the new placement, one recorded step closes the old one as moved out with reason "transferred", and both records point at each other. If the new placement is refused, cancelled or lapses, the old one is untouched.
+- A transfer out of shared accommodation completes the move-on plan and stops the six-week ladder at the real move date; the day count uses the real dates.
+- The same case reference having two live placements is allowed only as a linked transfer; anything else keeps the existing duplicate warning.
+- The audit pack tells the transfer as one story across both records.
+
+### A.5 Full testing of imports, cancellations and refusals
+
+Write `docs/TEST-MATRIX.md`: every scenario for room quantities, property imports, cancellations, refusals and transfers, each with the automated test that covers it. Build the tests, and fix what they find. At least:
+
+- **Property imports:** good file; wrong or missing columns; bad values per row with row numbers; duplicate ids in the file; add versus replace; an import that would remove or shrink a property with a live hold or stay (refuse, and say which); changing availability dates under a live stay; certificates in the past; very large files; a non-CSV file; who may import.
+- **Cancellations:** from every state before move-in; reason required; who may cancel; the unit is freed at once; pending approvals and open tasks for it close with a clear note; a cancelled placement cannot be acted on; cancelling one side of a transfer.
+- **Refusals:** the household's reason recorded; the manager-review task created and completable; the unit freed; what the officer can do next (a new search for the same case, linked to the refusal); no legal conclusion drawn by the product; refusal of a transfer offer.
+- **Transfers and quantities:** as A.3 and A.4, including two transfers competing for the last room.
+
+## Phase B: hosted mode (points 4, 5, 6)
+
+The product gains a second mode. **Demo mode** is today's app. **Hosted mode** has real sign-in and one shared database, and is what a council pilot uses.
+
+### B.1 Shape
+
+- **Database and sign-in:** Supabase (Postgres and Auth), London region, to match Book-flo's other products.
+- **One writer:** the browser never writes to the database. Every change is a command sent to our own functions in `api/` (Vercel, Node runtime, London). The function authenticates the caller, loads the council's state, runs the same engine and command code the demo runs, and writes the result in one database transaction. Rules are therefore enforced on the server by the code that is already tested.
+- **Reads** also go through the functions in this version.
+- **Mode switch:** build-time configuration (`VITE_BACKEND=hosted` with the Supabase URL and anon key). Absent, the app is the demo. The demo sign-in, demo reset and tamper demo do not exist in hosted mode.
+- The client talks to a small backend interface with two implementations (local, remote), so screens do not know which mode they are in.
+
+### B.2 Sign-in
+
+- Supabase Auth, email and password, with two-step verification (TOTP) required: the API refuses any session that has not completed it (configurable off only for local development).
+- The API verifies the session token itself (signature, expiry, issuer) and takes the person's council and role from our own membership table, never from anything the client can set.
+- An admin screen (hosted mode) to invite staff by email, set a role, and deactivate someone. Each change is recorded in the chain. The first council and first admin are created by a script.
+- Sign-out, and automatic sign-out after a period of inactivity.
+- Council single sign-on is a later step; say so in the docs.
+
+### B.3 Data and separation of councils
+
+- Tables for councils, staff membership, policy versions, suppliers, properties, searches, the chain and its head, plus what Phase C needs. Migrations live in `supabase/migrations/`.
+- Every row belongs to a council. Row-level security is on for every table and denies by default. The API runs each request's queries under the caller's identity, so row-level security applies to our own code as a second barrier: a bug in a function must not be able to read or write another council's rows.
+- The chain is insert-only at the database level: updates, deletes and truncation are refused by the database itself, for every role the application uses. Sequence numbers cannot repeat or skip.
+- Hashes are computed over the canonical text. Store what was hashed so that verification never depends on how the database re-serialises JSON; prove round-trip verification with a test.
+- **Tests against a real Postgres** (one is installed locally): two councils, and for every table and every API route, a user of council A cannot read, list, write or infer council B's data, including by guessing ids. An unauthenticated caller gets nothing. A deactivated user gets nothing.
+
+### B.4 No simultaneous double booking
+
+- Each command runs in one transaction that first takes the council's chain lock, so commands for a council run one at a time and the engine's existing decide-time occupancy re-check becomes a guarantee.
+- **Prove it:** a test fires two officers' decisions for the last free unit of the same property and overlapping dates at the same instant, against a real Postgres, many times over. Exactly one succeeds every time; the other gets the plain "taken since your search" message. Do the same for two transfers and for a decision racing an extension.
+- The second officer's screen must recover gracefully: the message, and a fresh search.
+
+### B.5 Staying in step
+
+- Officers see each other's changes without reloading: refresh on focus and on a short interval, and after every command. A command built on stale data is re-checked on the server and refused cleanly if the facts have changed.
+- Searches run on the server in hosted mode.
+
+### B.6 Backups and recovery
+
+- A script exports each council's chain and state to a file, and a script verifies an export's chain end to end.
+- **A recorded restore drill** against the local Postgres: dump, restore into an empty database, verify every chain, compare row counts. Keep the drill as a runnable script and record its output in `docs/BACKUPS.md`.
+- The latest chain hash for each council is written daily to a separate anchor record, so tampering with the database itself is detectable.
+- What the live service must have switched on (point-in-time recovery, backup retention, who can restore) goes in the go-live checklist: we cannot confirm hosting settings from code.
+
+## Phase C: reminders, journey times, council data (points 7, 8, 9)
+
+### C.1 Email reminders
+
+- A scheduled function works out each council's tasks from the engine and emails the people who own them: when a task becomes due soon, overdue, and at each escalation step (to the manager, then the head of service, as the task's ladder says). One digest per person per run, never the same reminder twice (keep a log), nothing sent for completed or cancelled tasks.
+- Urgent items (an out-of-hours approval, a hold about to lapse, the last week before the six-week limit) are emailed when they arise, not at the next digest.
+- Emails contain the task, its due time, the case reference and a link. No names, addresses, health or safeguarding details.
+- Sending goes through one small sender module (Resend's HTTP API, matching Book-flo's other products) with a stand-in for tests and for running without a key. With no key configured, reminders are logged as "not sent: email is not configured" and the Tasks screen says reminders are not switched on.
+- Each person can see on the Tasks screen what reminders they were sent. The Tasks screen wording changes with the mode: in-app only in the demo; emailed in hosted mode when configured.
+- Tests: the full ladder at fixed times, no duplicates across runs, recipients for person and queue owners, the urgent path, the no-key path, a failing sender retried next run.
+
+### C.2 Journey times
+
+- In hosted mode searches run on the server, so TravelTime is called from the server behind sign-in and the public journey-time endpoint is no longer needed there. Add a per-council daily cap and record usage.
+- In demo mode keep today's behaviour, but protect the open endpoint as far as a serverless function can (strict origin check exists; add a small rate limit) and keep the warning in the docs.
+- Everything in the V2 report about TravelTime being unverified until a key exists still stands; keep the switch-on steps current.
+
+### C.3 Council data
+
+- In hosted mode the approved accommodation list, suppliers, policy versions and the subsidy table are shared, council-wide data: imports by an authorised person are visible to every officer at once, and every import is a recorded event with who, when, the file's fingerprint and a summary of what changed.
+- A property import can be previewed (what will be added, changed, and refused) before it is applied.
+- Provide the scripts and a short guide for loading a council's first data set.
+
+## Phase D: assurance and close-out (points 10, 11)
+
+### D.1 Security
+
+- A written threat model for hosted mode (`docs/SECURITY.md`): what we protect, from whom, and how; what is not yet covered.
+- Automated authorisation tests over every API route: each role, each action, each council boundary, unauthenticated, expired, tampered token, no two-step verification, deactivated user.
+- Input limits and validation on every route; security headers and a content security policy that the app actually runs under; no secrets in the client bundle (test it); dependency audit; rate limiting on sign-in-adjacent and expensive routes.
+- Fix what the review finds. List what only an independent penetration test can confirm.
+
+### D.2 Accessibility
+
+- Automated accessibility checks (axe) on every screen and state the walkthrough reaches, in light and dark, fixed to zero serious or critical issues, and kept as a check that fails the walkthrough.
+- A keyboard-only run of the main journey as an automated test (sign in, new placement with errors corrected, decide, placement steps, complete a task): every control reachable and operable, focus always visible and never lost.
+- Contrast checked for every text and state colour token in both themes.
+- `docs/ACCESSIBILITY.md`: what was tested and how, known gaps, and a draft accessibility statement. A screen-reader pass by a person stays on the go-live checklist.
+
+### D.3 Specialist validation pack
+
+- `docs/LEGAL-REVIEW-PACK.md`, written for a housing solicitor who has never seen the product: every rule the product applies and every notice or draft it produces, each with the exact wording, the legal basis we cite, and the specific question we need answered. Cover the suitability checks, the six-week rule and how days are counted, the emergency placement and out-of-hours approval route, refusals, consent, the s208 and s213AA notices, the review window, the automated-decision safeguards, and the record's evidential weight. Include screenshots or verbatim text of each notice. Make it easy to mark each item confirmed, change needed, or remove.
+- Nothing in the product is presented as legally validated.
+
+### D.4 Close-out
+
+- `docs/GO-LIVE-CHECKLIST.md`: every item on Spenser's list and in `PILOT-READINESS.md`, marked as done and evidenced (with the test or drill), done but needs a key or account, or needs a named kind of person.
+- `docs/HOSTED-SETUP.md`: the exact steps for Jorge to switch hosted mode on (create the Supabase project in London, run the migrations, set each environment variable and where, create the first council and admin, switch on email, switch on TravelTime, schedule the reminder job, confirm each step worked).
+- A plain-English reply to Spenser, `docs/specs/v3-reply-to-spenser.md`, in his order: what was wrong with the planned end date and the counter, what is now built and tested, and what still needs a key, an account, a specialist or a council.
+- Final pass over README and the other docs.
+
+## What needs Jorge, not code
+
+- A Supabase project (London) and its keys, to switch hosted mode on.
+- An email sending key and a sending address on the Book-flo domain, for reminders.
+- A TravelTime account and keys, and their permission to store journey times.
+- The council's approved accommodation list and the official subsidy table.
+- A housing solicitor for the validation pack; an independent penetration test; a screen-reader accessibility check; hosting backup settings confirmed.
