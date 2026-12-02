@@ -1,0 +1,160 @@
+// The hosted stack on this machine, for the hosted walkthrough and for trying
+// hosted mode locally: a throwaway Postgres with the real migrations (and the
+// test-only Supabase stand-in for roles and the auth schema), the stand-in for
+// Supabase Auth's HTTP endpoints, the API (the same bundle Vercel runs), and a
+// hosted build of the app, all on one local origin.
+import { spawnSync } from 'node:child_process'
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { extname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import pg from 'pg'
+import { createAuthStandin } from './auth-standin.mjs'
+import { importTs } from './load-ts.mjs'
+import { freePort, startThrowawayPg } from './throwaway-pg.mjs'
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json' }
+export const LOCAL_ANON_KEY = 'local-anon-key-public'
+const SERVICE_KEY = 'local-service-key'
+
+function withDb(url, db, user, password) {
+  const u = new URL(url)
+  u.pathname = `/${db}`
+  if (user) {
+    u.username = user
+    u.password = password ?? ''
+  }
+  return u.toString()
+}
+
+export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinutes = 30, log = () => undefined } = {}) {
+  const cleanup = []
+  const stop = async () => {
+    while (cleanup.length)
+      await Promise.resolve()
+        .then(cleanup.pop())
+        .catch(() => undefined)
+  }
+  try {
+    // The database
+    let admin = process.env.TEST_DATABASE_URL
+    if (!admin) {
+      const cluster = await startThrowawayPg()
+      cleanup.push(async () => cluster.stop())
+      admin = cluster.url
+    }
+    const dbName = `placement_local_${process.pid}`
+    const root = new pg.Client({ connectionString: admin })
+    await root.connect()
+    await root.query(`drop database if exists ${dbName}`)
+    await root.query(
+      `do $$ begin if not exists (select 1 from pg_roles where rolname = 'placement_owner') then create role placement_owner login createrole password 'owner-local'; end if; end $$`,
+    )
+    await root.query(`create database ${dbName} owner placement_owner`)
+    await root.end()
+    cleanup.push(async () => {
+      const r = new pg.Client({ connectionString: admin })
+      await r.connect()
+      await r.query(`drop database if exists ${dbName} with (force)`)
+      await r.end()
+    })
+    const s = new pg.Client({ connectionString: withDb(admin, dbName) })
+    await s.connect()
+    await s.query(readFileSync('tests/db/supabase-compat.sql', 'utf8'))
+    await s.end()
+    const ownerUrl = withDb(admin, dbName, 'placement_owner', 'owner-local')
+    const o = new pg.Client({ connectionString: ownerUrl })
+    await o.connect()
+    for (const f of readdirSync('supabase/migrations')
+      .filter(f => f.endsWith('.sql'))
+      .sort())
+      await o.query(readFileSync(join('supabase/migrations', f), 'utf8'))
+    await o.query(`alter role placement_api login password 'api-local'`)
+    await o.end()
+    const owner = new pg.Pool({ connectionString: ownerUrl, max: 3 })
+    cleanup.push(() => owner.end())
+    log(`database ${dbName} ready`)
+
+    // The hosted build, pointed at this origin
+    const port = await freePort()
+    const base = `http://127.0.0.1:${port}`
+    const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', outDir, '--emptyOutDir'], {
+      encoding: 'utf8',
+      env: { ...process.env, VITE_BACKEND: 'hosted', VITE_SUPABASE_URL: base, VITE_SUPABASE_ANON_KEY: LOCAL_ANON_KEY },
+    })
+    if (built.status !== 0) throw new Error(`hosted build failed:\n${built.stderr || built.stdout}`)
+    log(`hosted build in ${outDir}`)
+
+    // Sign-in stand-in and the API (the same bundle as the Vercel function)
+    const auth = await createAuthStandin({ base, serviceKey: SERVICE_KEY })
+    const { handle } = await import(pathToFileURL(resolve('api/_lib/hosted.bundle.js')).href)
+    const env = {
+      DATABASE_URL: withDb(admin, dbName, 'placement_api', 'api-local'),
+      SUPABASE_URL: base,
+      SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+      HOSTED_IDLE_MINUTES: String(idleMinutes),
+      CRON_SECRET: 'local-cron-secret',
+    }
+    const dist = resolve(outDir)
+    const apiLog = []
+    const server = createServer(async (req, res) => {
+      const chunks = []
+      for await (const c of req) chunks.push(c)
+      const body = Buffer.concat(chunks).toString('utf8')
+      const url = new URL(req.url, base)
+      try {
+        if (url.pathname.startsWith('/auth/v1/')) return await auth.handle(req, res, url, body)
+        if (url.pathname === '/api/v1') {
+          const headers = new Headers()
+          for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v)
+          const r = await handle(new Request(url, { method: req.method, headers, body: req.method === 'GET' ? undefined : body }), env)
+          apiLog.push({ op: url.searchParams.get('op'), status: r.status })
+          res.writeHead(r.status, Object.fromEntries(r.headers))
+          return res.end(Buffer.from(await r.arrayBuffer()))
+        }
+        let file = join(dist, decodeURIComponent(url.pathname))
+        if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, 'index.html')
+        res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
+        createReadStream(file).pipe(res)
+      } catch (e) {
+        res.writeHead(500)
+        res.end(String(e))
+      }
+    })
+    await new Promise(r => server.listen(port, '127.0.0.1', r))
+    cleanup.push(() => new Promise(r => server.close(r)))
+    log(`listening on ${base}`)
+
+    const adminTs = await importTs('server/admin.ts')
+    return {
+      base,
+      auth,
+      owner,
+      apiLog,
+      /** A council with the synthetic inventory. */
+      async council(name) {
+        const c = await owner.connect()
+        try {
+          return (await adminTs.createCouncil(c, { name, syntheticInventory: true })).id
+        } finally {
+          c.release()
+        }
+      },
+      /** A person who can sign in (stand-in) and is a member of the council (our table). */
+      async person(councilId, { email, password, name, role, team = '' }) {
+        const userId = auth.addUser(email, password)
+        const c = await owner.connect()
+        try {
+          await adminTs.addMember(c, { userId, councilId, email, name, role, team })
+        } finally {
+          c.release()
+        }
+        return { userId, email, password, name, role }
+      },
+      stop,
+    }
+  } catch (e) {
+    await stop()
+    throw e
+  }
+}

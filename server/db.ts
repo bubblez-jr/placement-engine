@@ -35,7 +35,10 @@ async function checkConnection(client: pg.PoolClient): Promise<void> {
 }
 
 export function createDb(connectionString: string, max = 3): Db {
-  return new pg.Pool({ connectionString, max, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 8_000, application_name: 'placement-api' })
+  const pool = new pg.Pool({ connectionString, max, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 8_000, application_name: 'placement-api' })
+  // An idle connection closed by the database or the pooler is not an error for any request: the pool replaces it.
+  pool.on('error', () => undefined)
+  return pool
 }
 
 export interface CallerTx {

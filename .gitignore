@@ -9,3 +9,4 @@ screenshots/
 .DS_Store
 *.tsbuildinfo
 dist-hosted
+dist-hosted-local

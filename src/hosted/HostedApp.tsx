@@ -204,6 +204,13 @@ function SetPasswordForm({ reason, onDone }: { reason: 'invite' | 'recovery'; on
   )
 }
 
+/** The QR code as an image address. Supabase returns SVG markup (the client library prefixes it as a data URL); escape it so characters like # survive. */
+function qrSrc(qr: string): string {
+  const prefix = 'data:image/svg+xml;utf-8,'
+  const svg = qr.startsWith(prefix) ? qr.slice(prefix.length) : qr
+  return svg.trim().startsWith('<') ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : qr
+}
+
 function EnrolForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
   const [factor, setFactor] = useState<{ id: string; qr: string; secret: string } | null>(null)
   const [code, setCode] = useState('')
@@ -216,7 +223,7 @@ function EnrolForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
     ;(async () => {
       const r = await auth.mfa.enroll({ factorType: 'totp', friendlyName: `Placement Engine ${new Date().toISOString().slice(0, 16)}` })
       if (r.error || !r.data || r.data.type !== 'totp') return setError('The authenticator set-up could not start. Sign out and sign in again.')
-      setFactor({ id: r.data.id, qr: r.data.totp.qr_code, secret: r.data.totp.secret })
+      setFactor({ id: r.data.id, qr: qrSrc(r.data.totp.qr_code), secret: r.data.totp.secret })
     })()
   }, [])
   async function submit(e: FormEvent) {

@@ -289,7 +289,9 @@ async function checkConnection(client) {
   checked.add(client);
 }
 function createDb(connectionString, max = 3) {
-  return new pg.Pool({ connectionString, max, idleTimeoutMillis: 1e4, connectionTimeoutMillis: 8e3, application_name: "placement-api" });
+  const pool = new pg.Pool({ connectionString, max, idleTimeoutMillis: 1e4, connectionTimeoutMillis: 8e3, application_name: "placement-api" });
+  pool.on("error", () => void 0);
+  return pool;
 }
 async function asCaller(db, caller, fn) {
   const client = await db.connect();
