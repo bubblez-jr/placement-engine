@@ -65,7 +65,7 @@ export function validateInventoryChange(current: Property[], change: InventoryCh
         issues.push({
           path: 'csv',
           severity: 'error',
-          message: `${before.label} (${before.id}): the file gives ${count(units, after)}, but ${count(over.peak, after)} ${over.peak === 1 ? 'is' : 'are'} held, booked or lived in on ${formatDate(over.fullRanges[0].from)}. Keep at least ${over.peak}, or end those placements first.`,
+          message: `${before.label} (${before.id}): the file gives ${count(units, before)}, but ${count(over.peak, before)} ${over.peak === 1 ? 'is' : 'are'} held, booked or lived in on ${formatDate(over.fullRanges[0].from)}. Keep at least ${over.peak}, or end those placements first.`,
         })
     }
     const ends = periods.map(o => o.to)

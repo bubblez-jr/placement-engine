@@ -247,6 +247,28 @@ describe('transfers (A.4)', () => {
   })
 })
 
+describe('refusal of a transfer offer (A.5 R6)', () => {
+  it('leaves the old placement as it was, and a new search can carry both links: the move, and the refused offer', async () => {
+    let { d, seq } = await findMove(await inBnb())
+    const now = at('16:00', '2026-11-20')
+    for (const input of [
+      { action: 'confirm_provider', contactName: 'Mo Patel', providerReference: 'RH-2' },
+      { action: 'offer', method: 'phone' },
+      { action: 'refuse', householdReason: 'Too far from the midwife and her sister.' },
+    ] as const)
+      d = (await cmdTransition(d, officer(now), seq, input)).data
+    expect(placement(d, 1, now).state).toBe('checked_in')
+    const again = await cmdSearch(d, officer(now), household('outofhours', { needFrom: '2026-11-23' }, '2026-11-20'), {
+      id: 'S-AGAIN',
+      travel: estimateProvider,
+      transferFrom: 1,
+      follows: seq,
+    })
+    expect(again.result).toMatchObject({ transferFrom: { seq: 1 }, follows: { seq, endedAs: 'refused' } })
+    expect(tasksFrom(d.chain, d.properties, activeRulesetOf(d), now).find(t => t.kind === 'refusal_review' && t.seq === seq)?.status).toBe('open')
+  })
+})
+
 describe('a new search after a refusal (A.5 refusals)', () => {
   it('is linked to the refused offer, keeps the case reference, and the decision records what came before', async () => {
     let d = await seed(at('09:00'), TODAY)

@@ -464,6 +464,14 @@ export function approvalPending(a: ApprovalView, p: Pick<Placement, 'state'> | n
 
 const VOID: PlacementState[] = ['refused', 'cancelled', 'hold_expired']
 
+/** Why a placement that ended before move-in has nothing left to do, in plain words. */
+export function endedWhy(state: PlacementState): string {
+  if (state === 'hold_expired') return 'the hold ended without provider confirmation, so the property was released'
+  if (state === 'refused') return 'the household refused the offer'
+  if (state === 'cancelled') return 'the placement was cancelled'
+  return `the placement is ${STATE_LABEL[state].toLowerCase()}`
+}
+
 export function validateApproval(a: ApprovalView, input: { outcome?: string; reason?: string }, p: Pick<Placement, 'state'> | null = null): Issue[] {
   const issues: Issue[] = []
   const error = (path: string, message: string) => issues.push({ path, message, severity: 'error' })
@@ -472,7 +480,7 @@ export function validateApproval(a: ApprovalView, input: { outcome?: string; rea
     return issues
   }
   if (!approvalPending(a, p)) {
-    error('ap-outcome', `There is nothing left to approve: the placement is ${STATE_LABEL[p!.state].toLowerCase()}.`)
+    error('ap-outcome', `There is nothing left to approve: ${endedWhy(p!.state)}.`)
     return issues
   }
   if (input.outcome !== 'approved' && input.outcome !== 'rejected') error('ap-outcome', 'Choose approve or reject.')

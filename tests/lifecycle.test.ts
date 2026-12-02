@@ -232,14 +232,17 @@ describe('manager approval of exceptions, through the store', () => {
     const again = await cmdSearch(r.data, officer, household('brief'), { id: 'S-2', travel: estimateProvider })
     expect(again.result.candidates.find(c => c.propertyId === other)!.eligible).toBe(true)
   })
-  it('once the hold has ended unapproved, there is nothing left to approve and no task for it', async () => {
+  it('once the hold has ended unapproved, there is nothing left to approve and its task closes with a note', async () => {
     const { data: d } = await override()
     const later = as('u-mgr-1', at('10:00', '2026-11-03'), '2026-11-03')
     const holdTask = tasks(d, at('07:00', '2026-11-03')).find(t => t.kind === 'hold')!
     expect(holdTask.detail).toMatch(/A manager must approve the exception first/)
     const e = (await refused(cmdDecideApproval(d, later, 1, { outcome: 'approved', reason: 'Late, but agreed.' }))) as ValidationError
-    expect(e.issues[0].message).toBe('There is nothing left to approve: the placement is hold expired.')
-    expect(tasks(d, later.now).some(t => t.kind === 'approval')).toBe(false)
+    expect(e.issues[0].message).toBe('There is nothing left to approve: the hold ended without provider confirmation, so the property was released.')
+    // The approval task closes with the placement, saying why; nothing is left open for the manager.
+    const approval = tasks(d, later.now).find(t => t.kind === 'approval')!
+    expect(approval).toMatchObject({ status: 'cancelled', closedBy: 'Nothing left to approve: the hold ended at 10:00 on 3 Nov without provider confirmation' })
+    expect(tasks(d, later.now).filter(t => t.status === 'open' && t.seq === 1)).toEqual([])
   })
   it('an approval task cannot be closed by "complete" or cancelled', async () => {
     const { data: d } = await override()

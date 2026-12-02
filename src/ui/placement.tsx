@@ -15,6 +15,7 @@ import {
   approvalPending,
   DEFERRAL_MIN_CHARS,
   DESTINATION_LABEL,
+  endedWhy,
   LIFECYCLE,
   LIVE,
   MIN_REASON_CHARS,
@@ -893,7 +894,7 @@ export function ApprovalPanel({
         </p>
       )}
       {(approval.status === 'awaiting' || approval.status === 'out_of_hours') && !approvalPending(approval, placement) && (
-        <p className="text-sm text-muted">Nothing left to approve: the placement is {STATE_LABEL[placement!.state].toLowerCase()}.</p>
+        <p className="text-sm text-muted">Nothing left to approve: {endedWhy(placement!.state)}.</p>
       )}
       {approvalPending(approval, placement) &&
         (allowed.ok ? (

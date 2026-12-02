@@ -242,9 +242,16 @@ describe('where tasks come from', () => {
     expect(brief(given)).toEqual(['consent:3 done/none', 's208:3 open/none', 's213aa:3 open/none'])
     expect(given[0].closedBy).toBe('Consent recorded, record #12')
   })
-  it('no notices for a cancelled, refused or expired placement', () => {
+  it('no open notices for a cancelled, refused or expired placement: those that were open close with it, saying why', () => {
     const clocks = [{ key: 's208', label: 'Notify', due: '2026-11-16', basis: 's208', status: 'open' as const }]
-    for (const s of ['cancelled', 'hold_expired'] as PlacementState[]) expect(deriveTasks(input(now, [caseOf(ordinary(s), { clocks })]))).toEqual([])
+    // Ended with no record of how (as an old placement reads): nothing at all.
+    expect(deriveTasks(input(now, [caseOf(ordinary('cancelled'), { clocks })]))).toEqual([])
+    const lapsed = deriveTasks(input(now, [caseOf(ordinary('hold_expired'), { clocks })]))
+    expect(lapsed.filter(t => t.status === 'open')).toEqual([])
+    expect(lapsed.map(t => [t.id, t.status, t.closedBy])).toEqual([
+      ['hold:3', 'cancelled', 'Closed: the hold ended at 23:40 on 2 Nov without provider confirmation'],
+      ['s208:3', 'cancelled', 'Closed: the hold ended at 23:40 on 2 Nov without provider confirmation'],
+    ])
   })
   it('the stay ending soon: arrange the move or extend', () => {
     const p = ordinary('checked_in', { plannedEnd: '2026-11-12' })

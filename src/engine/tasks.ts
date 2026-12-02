@@ -3,7 +3,20 @@ import { complianceLabel, requiredCompliance } from './gates'
 import { quoted } from './text'
 import { approvalClears, approvalPending, LIVE, sharedStayDay, type ApprovalView, type Placement } from './placement'
 import { ROLE_LABEL } from './permissions'
-import type { ActorRef, EventFact, IsoDateTime, Issue, PlacementPolicy, Property, Ruleset, StaffRole, StaffUser, StatutoryClock, TaskOwner } from './types'
+import type {
+  ActorRef,
+  EventFact,
+  IsoDateTime,
+  Issue,
+  PlacementPolicy,
+  PlacementState,
+  Property,
+  Ruleset,
+  StaffRole,
+  StaffUser,
+  StatutoryClock,
+  TaskOwner,
+} from './types'
 
 // Warnings become tasks. Tasks are derived, not stored: one pure function
 // turns the placements, the inventory and the sealed task events into the task
@@ -56,6 +69,8 @@ export interface Task {
   closesBy?: 'approval'
   /** Closed by a later fact rather than by hand (e.g. "Approved by …, record #12") */
   closedBy?: string
+  /** Closed because its placement ended (cancelled, refused, hold lapsed): a sealed completion still takes precedence */
+  closedWithPlacement?: boolean
   completion?: { seq: number; at: IsoDateTime; actor: ActorRef; evidence: string; reference: string }
   cancellation?: { seq: number; at: IsoDateTime; actor: ActorRef; reason: string }
   reassignments: { seq: number; at: IsoDateTime; actor: ActorRef; from: TaskOwner; to: TaskOwner; note: string }[]
@@ -185,6 +200,7 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
   if (!p) return out
   const voided = p.state === 'refused' || p.state === 'cancelled' || p.state === 'hold_expired'
   const live = LIVE.includes(p.state)
+  const ended = voided ? endOf(p) : null
 
   // A hold about to end with no provider confirmation.
   if (p.state === 'held' && now >= addHours(p.holdUntil, -pol.holdWarningHours)) {
@@ -230,7 +246,23 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
       urgent: true,
     })
   }
-  if (voided) return out
+  if (voided) {
+    // The tasks open just before the placement ended close with it, saying why, so
+    // nobody is left chasing a notice or an approval for a placement that is over.
+    if (ended) {
+      const before = caseTasks({ ...c, placement: { ...p, state: ended.before } }, ended.justBefore)
+      for (const t of before) {
+        if (t.status || t.kind === 'refusal_review' || t.kind === 'rejected_move' || out.some(x => x.id === t.id)) continue
+        out.push({
+          ...t,
+          status: 'cancelled',
+          closedBy: t.kind === 'approval' ? `Nothing left to approve: ${ended.note}` : `Closed: ${ended.note}`,
+          closedWithPlacement: true,
+        })
+      }
+    }
+    return out
+  }
 
   // Statutory notices and the consent follow-up, from the deadlines as they stand.
   for (const k of c.clocks) {
@@ -316,6 +348,26 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
   return out
 }
 
+/** When and how a placement ended before anyone moved in, and its state just before. Null for records from before tasks existed. */
+function endOf(p: Placement): { justBefore: IsoDateTime; before: PlacementState; note: string } | null {
+  if (p.legacy) return null
+  const lastBefore = (seq: number): PlacementState => [...p.steps].reverse().find(x => x.seq < seq)?.to ?? 'held'
+  const minus = (at: IsoDateTime) => new Date(new Date(at).getTime() - 1).toISOString()
+  if (p.state === 'cancelled' && p.cancellation)
+    return {
+      justBefore: minus(p.cancellation.at),
+      before: lastBefore(p.cancellation.seq),
+      note: p.cancellation.byRejection
+        ? `the exception was rejected, so the placement was cancelled (record #${p.cancellation.seq})`
+        : `the placement was cancelled by ${p.cancellation.actor.name} on ${formatDate(p.cancellation.at)} (record #${p.cancellation.seq})`,
+    }
+  if (p.state === 'refused' && p.refusal)
+    return { justBefore: minus(p.refusal.at), before: 'offered', note: `the household refused the offer (record #${p.refusal.seq})` }
+  if (p.state === 'hold_expired')
+    return { justBefore: minus(p.holdUntil), before: 'held', note: `the hold ended at ${formatUkTimeOn(p.holdUntil)} without provider confirmation` }
+  return null
+}
+
 function propertyTasks(input: TaskInput, liveOn: Map<string, Placement[]>): Draft[] {
   const out: Draft[] = []
   const today = ukDate(input.now)
@@ -393,7 +445,12 @@ export function deriveTasks(input: TaskInput): Task[] {
       }
       byId.set(b.taskId, task)
     }
-    if (task.status !== 'open' && b.type !== 'task_reassigned') continue
+    if (task.status !== 'open' && !task.closedWithPlacement && b.type !== 'task_reassigned') continue
+    if (b.type !== 'task_reassigned' && task.closedWithPlacement) {
+      // Sealed before the placement ended: the sealed fact stands.
+      task.closedWithPlacement = undefined
+      task.closedBy = undefined
+    }
     if (b.type === 'task_completed')
       Object.assign(task, { status: 'done', completion: { seq: e.seq, at: e.at, actor: e.actor, evidence: b.evidence, reference: b.reference } })
     if (b.type === 'task_cancelled') Object.assign(task, { status: 'cancelled', cancellation: { seq: e.seq, at: e.at, actor: e.actor, reason: b.reason } })
