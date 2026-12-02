@@ -13,11 +13,14 @@ import {
   validateDeferral,
   validateExtension,
   validateTransition,
+  LIVE,
+  type ExtensionContext,
   type Placement,
   type PlacementBase,
   type TransitionInput,
 } from '../src/engine/placement'
-import type { ActorRef, EventFact, PlacementAction, PlacementState } from '../src/engine/types'
+import type { ActorRef, EventFact, PlacementAction, PlacementState, Property } from '../src/engine/types'
+import type { OccupiedPeriod } from '../src/engine/occupancy'
 
 const officer: ActorRef = { userId: 'u-ta-1', name: 'Sam Okafor', role: 'ta_officer', roleLabel: 'Temporary accommodation officer' }
 const manager: ActorRef = { userId: 'u-mgr-1', name: 'Hannah Clarke', role: 'team_manager', roleLabel: 'Team manager' }
@@ -232,15 +235,83 @@ describe('approval gates the placement', () => {
   })
 })
 
-describe('extending a stay', () => {
-  it('needs a new date after the start, a reason, and no clash', () => {
+describe('changing the planned end (A.1)', () => {
+  const TODAY = '2026-11-02'
+  const other = (over: Partial<OccupiedPeriod>): OccupiedPeriod => ({
+    propertyId: 'P01',
+    seq: 99,
+    caseRef: 'HN-OTHER',
+    kind: 'booked',
+    from: '2026-12-20',
+    to: '2027-03-01',
+    ...over,
+  })
+  const ctx = (occupancy: OccupiedPeriod[] = [], over: Partial<ExtensionContext> = {}): ExtensionContext => ({ today: TODAY, occupancy, ...over })
+  const ok = { reason: 'Move-on offer delayed by the landlord.' }
+  it('works in every live state, shortening and extending', () => {
+    for (const st of LIVE) {
+      expect(validateExtension(pl(st), { ...ok, newEnd: '2027-01-10' }, ctx()), `extend ${st}`).toEqual([])
+      expect(validateExtension(pl(st), { ...ok, newEnd: '2026-11-20' }, ctx()), `shorten ${st}`).toEqual([])
+    }
+  })
+  it('a closed placement says why it cannot change and what to do instead', () => {
+    expect(validateExtension(pl('moved_out'), { ...ok, newEnd: '2027-01-10' }, ctx())[0].message).toMatch(/has moved out/)
+    expect(validateExtension(pl('cancelled'), { ...ok, newEnd: '2027-01-10' }, ctx())[0].message).toMatch(/start a new search for the case/)
+    expect(validateExtension(pl('refused'), { ...ok, newEnd: '2027-01-10' }, ctx())[0].message).toMatch(/start a new search/)
+    expect(validateExtension(pl('hold_expired'), { ...ok, newEnd: '2027-01-10' }, ctx())[0].message).toMatch(/Run the search again/)
+  })
+  it('refuses a date on or before the start, the same date, or a reason that is too short, each next to its field', () => {
+    expect(validateExtension(pl('checked_in'), { newEnd: '2026-11-01', reason: 'x' }, ctx()).map(i => i.path)).toEqual(['ext-newEnd', 'ext-reason'])
+    expect(validateExtension(pl('held'), { ...ok, newEnd: '2026-11-02' }, ctx())[0].message).toBe(
+      'The planned end must be after the stay starts on 2 Nov 2026.',
+    )
+    expect(validateExtension(pl('held'), { ...ok, newEnd: '2026-12-02' }, ctx())[0].message).toMatch(/already the planned end\. Choose a different date/)
+    expect(validateExtension(pl('held'), { newEnd: 'not a date' }, ctx())[0].message).toBe('Enter the new planned end date.')
+  })
+  it('regression: a household in residence cannot have its planned end put in the past (it read as open-ended occupation)', () => {
     const p = pl('checked_in')
-    expect(validateExtension(p, { newEnd: '2027-01-10', reason: 'Move-on offer delayed by the landlord.' }, [])).toEqual([])
-    expect(validateExtension(p, { newEnd: '2026-11-01', reason: 'x' }, []).map(i => i.path)).toEqual(['ext-newEnd', 'ext-reason'])
-    expect(
-      validateExtension(p, { newEnd: '2027-01-10', reason: 'Move-on offer delayed.' }, [{ message: 'Held for another case until 10:00 on 4 Dec' }])[0].message,
-    ).toMatch(/not free for those dates: Held for another case/)
-    expect(validateExtension(pl('moved_out'), { newEnd: '2027-01-10', reason: 'Move-on offer delayed.' }, [])[0].message).toMatch(/cannot be extended/)
+    const later = { ...ctx(), today: '2026-11-20' }
+    expect(validateExtension(p, { ...ok, newEnd: '2026-11-10' }, later)[0].message).toBe(
+      'The planned end cannot be in the past. If the household has already left, record the move-out instead.',
+    )
+    expect(validateExtension(p, { ...ok, newEnd: '2026-11-20' }, later)).toEqual([])
+  })
+  it('extending checks only the nights added, and says the latest end it can take', () => {
+    const p = pl('checked_in')
+    const e = validateExtension(p, { ...ok, newEnd: '2027-01-10' }, ctx([other({})]))
+    expect(e[0].message).toBe(
+      'Cedar Court 4 is not free for all of those nights (Booked 20 Dec to 1 Mar). The latest planned end you can set now is 20 Dec 2026. Choose an earlier date, or find a move for the household.',
+    )
+    expect(validateExtension(p, { ...ok, newEnd: '2026-12-20' }, ctx([other({})]))).toEqual([])
+    // Shortening needs no check, even with another booking straight after.
+    expect(validateExtension(p, { ...ok, newEnd: '2026-11-25' }, ctx([other({ from: '2026-12-02' })]))).toEqual([])
+    expect(validateExtension(p, { ...ok, newEnd: '2026-12-10' }, ctx([other({ from: '2026-12-02' })]))[0].message).toMatch(
+      /cannot be made any longer there now/,
+    )
+    // Its own period never clashes; neither does another property.
+    expect(validateExtension(p, { ...ok, newEnd: '2027-01-10' }, ctx([other({ seq: 1 }), other({ propertyId: 'P02' })]))).toEqual([])
+  })
+  it('counts rooms: a three-room property is not full while a room is free on every night', () => {
+    const p = pl('checked_in')
+    const prop = { units: 3, unitType: 'bnb' } as Property
+    const two = [other({ seq: 20 }), other({ seq: 21, from: '2026-12-25' })]
+    expect(validateExtension(p, { ...ok, newEnd: '2027-01-10' }, ctx(two, { property: prop }))).toEqual([])
+    const three = [...two, other({ seq: 22, from: '2026-12-28', to: '2027-01-05' })]
+    expect(validateExtension(p, { ...ok, newEnd: '2027-01-10' }, ctx(three, { property: prop }))[0].message).toMatch(
+      /All 3 rooms are taken from 28 Dec to 5 Jan; one frees up on 5 Jan\)\. The latest planned end you can set now is 28 Dec 2026/,
+    )
+  })
+  it('warns, without refusing, past the six-week limit and past the provider’s availability', () => {
+    const b = pl('checked_in', {
+      sixWeekRule: true,
+      moveOnPlan: { targetDate: '2026-11-30', route: 'self_contained_ta', owner: { userId: 'u-ta-2', name: 'Priya Raman', role: 'ta_officer' } },
+    })
+    const w = validateExtension(b, { ...ok, newEnd: '2026-12-20' }, ctx([], { property: { availableUntil: '2026-12-15' } as Property }))
+    expect(w.every(i => i.severity === 'warning')).toBe(true)
+    expect(w.map(i => i.message)).toEqual([
+      'This takes the family past the six-week limit for shared accommodation on 14 Dec 2026. The move-on plan says they move by 30 Nov 2026.',
+      'The provider has said Cedar Court 4 is available only until 15 Dec 2026. Agree the longer stay with them, or arrange the next move.',
+    ])
   })
   it('an extension changes the planned end', () => {
     const p = foldPlacement(

@@ -2,7 +2,7 @@ import { addDays, formatDate, hoursBetween, parseDate } from './dates'
 import { haversineKm } from './geo'
 import { isFamilyHousehold } from './bedrooms'
 import { ACCESS_NEED_LABEL, assistanceDogFor, effectiveAccessNeeds, joinNames, needSentence } from './access'
-import { conflictsFor, occupancyMessage, type OccupiedPeriod } from './occupancy'
+import { capacityFor, capacityMessage, unitsOf, type OccupiedPeriod } from './occupancy'
 import type { AccessNeed, ComplianceItem, ComplianceType, GateCheck, Household, IsoDateTime, Property, Ruleset, Supplier } from './types'
 
 // Legal references are what the research found; a solicitor should confirm
@@ -126,16 +126,10 @@ export function runGates(
       ),
     )
   }
-  // Our own bookings: any overlap with a hold, booking or household in residence removes it.
-  const clashes = conflictsFor(occupied, p.id, decisionDate, stayEnd)
-  checks.push(
-    block(
-      'ALREADY_BOOKED',
-      clashes.length === 0,
-      clashes.length === 0 ? 'Not held or booked for these dates' : clashes.map(c => occupancyMessage(c, h.caseRef)).join('; '),
-      LAW.occupancy,
-    ),
-  )
+  // Our own bookings: the property is ruled out when every one of its units is
+  // held, booked or occupied on any night of the stay.
+  const cap = capacityFor(occupied, p.id, unitsOf(p), decisionDate, stayEnd)
+  checks.push(block('ALREADY_BOOKED', !cap.full, cap.peak === 0 ? 'Not held or booked for these dates' : capacityMessage(cap, p, h.caseRef), LAW.occupancy))
   const ageHours = hoursBetween(p.availabilityConfirmedAt, now)
   if (ageHours > rs.staleAvailabilityHours) {
     checks.push(

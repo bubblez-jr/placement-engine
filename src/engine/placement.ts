@@ -1,4 +1,5 @@
-import { addDays, daysBetween, formatUkTimeOn, ukDate } from './dates'
+import { addDays, daysBetween, formatDate, formatUkTimeOn, ukDate } from './dates'
+import { capacityFor, capacityMessage, unitsOf, type OccupiedPeriod } from './occupancy'
 import { isRealDate } from './validate'
 import type {
   ActorRef,
@@ -14,6 +15,7 @@ import type {
   PersonRef,
   PlacementAction,
   PlacementState,
+  Property,
   TransitionDetails,
 } from './types'
 
@@ -88,6 +90,7 @@ export const DESTINATION_LABEL: Record<MoveOutDestination, string> = {
 }
 
 export const MIN_REASON_CHARS = 10
+export const UNIT_REFERENCE_MAX = 40
 
 /** What the decision sealed about the placement, read version-aware by audit/records.ts. */
 export interface PlacementBase {
@@ -158,6 +161,8 @@ export interface Placement extends PlacementBase {
   approval: ApprovalView
   checkedInOn?: IsoDate
   movedOutOn?: IsoDate
+  /** The room or unit reference the provider gave when it confirmed, if any */
+  unitReference?: string
   refusal?: ByWhom & { reason: string }
   cancellation?: ByWhom & { reason: string; byRejection: boolean }
 }
@@ -215,6 +220,7 @@ export function foldPlacement(base: PlacementBase, events: EventFact[], now: Iso
       p.steps.push({ seq: e.seq, at: e.at, actor: e.actor, from: b.from, to: b.to, details: b.details })
       p.state = b.to
       const d = b.details
+      if (d.action === 'confirm_provider' && d.unitReference) p.unitReference = d.unitReference
       if (d.action === 'check_in') p.checkedInOn = d.checkedInOn
       if (d.action === 'move_out') p.movedOutOn = d.movedOutOn
       if (d.action === 'refuse') p.refusal = { seq: e.seq, at: e.at, actor: e.actor, reason: d.householdReason }
@@ -254,6 +260,8 @@ export interface TransitionInput {
   action: PlacementAction
   contactName?: string
   providerReference?: string
+  /** Optional: the room or unit the provider allocated ("Room 12") */
+  unitReference?: string
   method?: string
   note?: string
   householdReason?: string
@@ -294,6 +302,8 @@ export function validateTransition(p: Placement, input: TransitionInput, now: Is
     case 'confirm_provider':
       if (t(input.contactName).length < 2) error('pl-contactName', 'Enter the name of the person at the provider who confirmed.')
       if (t(input.providerReference).length < 3) error('pl-providerReference', 'Enter the provider’s booking reference.')
+      if (t(input.unitReference).length > UNIT_REFERENCE_MAX)
+        error('pl-unitReference', `Keep the room or unit reference to ${UNIT_REFERENCE_MAX} characters, as the provider gives it.`)
       break
     case 'offer':
       if (!input.method || !(input.method in OFFER_METHOD_LABEL)) error('pl-method', 'Choose how the offer was made.')
@@ -332,8 +342,15 @@ export function validateTransition(p: Placement, input: TransitionInput, now: Is
 export function transitionDetails(input: TransitionInput): TransitionDetails {
   const note = t(input.note)
   switch (input.action) {
-    case 'confirm_provider':
-      return { action: 'confirm_provider', contactName: t(input.contactName), providerReference: t(input.providerReference) }
+    case 'confirm_provider': {
+      const unit = t(input.unitReference)
+      return {
+        action: 'confirm_provider',
+        contactName: t(input.contactName),
+        providerReference: t(input.providerReference),
+        ...(unit ? { unitReference: unit } : {}),
+      }
+    }
     case 'offer':
       return { action: 'offer', method: input.method as OfferMethod, ...(note ? { note } : {}) }
     case 'accept':
@@ -357,20 +374,76 @@ export function transitionDetails(input: TransitionInput): TransitionDetails {
   }
 }
 
-/** A stay can be extended while the placement is live. Conflicts come from the occupancy of the same property. */
-export function validateExtension(p: Placement, input: { newEnd?: string; reason?: string }, conflicts: { message: string }[]): Issue[] {
+/** What changing a planned end is checked against: today, everyone's holds and stays now, and the property as held now. */
+export interface ExtensionContext {
+  today: IsoDate
+  occupancy: OccupiedPeriod[]
+  /** The property as it is in the inventory now; absent if it has left the inventory */
+  property?: Property
+}
+
+const NOT_CHANGEABLE: Partial<Record<PlacementState, string>> = {
+  moved_out: 'The household has moved out, so there is no planned end to change.',
+  refused: 'The household refused this offer, so there is no stay to change. If they still need somewhere, start a new search for the case.',
+  cancelled: 'This placement was cancelled, so there is no stay to change. If the household still needs somewhere, start a new search for the case.',
+  hold_expired: 'The hold ended without provider confirmation, so there is no stay to change. Run the search again to find a property.',
+}
+
+/**
+ * Change the planned end of a live stay: shorten it or extend it. Every
+ * refusal says why and what to do instead. Extending checks the nights added
+ * against everyone else's holds and stays (counting rooms, for a property with
+ * several); shortening frees nights and needs no check. Warnings (the six-week
+ * limit, the provider's availability) are shown but do not stop the change.
+ */
+export function validateExtension(p: Placement, input: { newEnd?: string; reason?: string }, ctx: ExtensionContext): Issue[] {
   const issues: Issue[] = []
   const error = (path: string, message: string) => issues.push({ path, message, severity: 'error' })
+  const warning = (path: string, message: string) => issues.push({ path, message, severity: 'warning' })
   if (!LIVE.includes(p.state)) {
-    error('ext-newEnd', `A placement that is “${STATE_LABEL[p.state].toLowerCase()}” cannot be extended.`)
+    error('ext-newEnd', NOT_CHANGEABLE[p.state] ?? `A placement that is “${STATE_LABEL[p.state].toLowerCase()}” cannot be changed.`)
     return issues
   }
   const d = t(input.newEnd)
   const start = p.checkedInOn ?? p.startDate
   if (!isRealDate(d)) error('ext-newEnd', 'Enter the new planned end date.')
-  else if (d <= start) error('ext-newEnd', 'The new end date must be after the start of the stay.')
-  else if (d === p.currentEnd) error('ext-newEnd', 'That is already the planned end date.')
-  else if (conflicts.length) error('ext-newEnd', `The property is not free for those dates: ${conflicts.map(c => c.message).join('; ')}.`)
+  else if (d <= start) error('ext-newEnd', `The planned end must be after the stay starts on ${formatDate(start)}.`)
+  else if (d === p.currentEnd) error('ext-newEnd', `${formatDate(d)} is already the planned end. Choose a different date, or cancel.`)
+  else if (d < ctx.today)
+    error(
+      'ext-newEnd',
+      p.state === 'checked_in'
+        ? 'The planned end cannot be in the past. If the household has already left, record the move-out instead.'
+        : 'The planned end cannot be in the past.',
+    )
+  else {
+    if (d > p.currentEnd) {
+      // Only the nights being added can clash: the household already holds the rest.
+      const from = p.currentEnd > ctx.today ? p.currentEnd : ctx.today
+      const cap = capacityFor(ctx.occupancy, p.propertyId, unitsOf(ctx.property), from, d, p.seq)
+      if (cap.full) {
+        const latest = cap.fullRanges[0].from
+        error(
+          'ext-newEnd',
+          `${p.propertyLabel} is not free for all of those nights (${capacityMessage(cap, ctx.property, p.caseRef)}). ${
+            latest > p.currentEnd ? `The latest planned end you can set now is ${formatDate(latest)}.` : 'The stay cannot be made any longer there now.'
+          } Choose an earlier date, or find a move for the household.`,
+        )
+      }
+    }
+    if (p.sixWeekRule && d > sharedStayLimitDate(p))
+      warning(
+        'ext-newEnd',
+        `This takes the family past the six-week limit for shared accommodation on ${formatDate(sharedStayLimitDate(p))}.${
+          p.moveOnPlan ? ` The move-on plan says they move by ${formatDate(p.moveOnPlan.targetDate)}.` : ''
+        }`,
+      )
+    if (ctx.property?.availableUntil && d > ctx.property.availableUntil)
+      warning(
+        'ext-newEnd',
+        `The provider has said ${p.propertyLabel} is available only until ${formatDate(ctx.property.availableUntil)}. Agree the longer stay with them, or arrange the next move.`,
+      )
+  }
   if (t(input.reason).length < MIN_REASON_CHARS) error('ext-reason', `Give the reason for the change (at least ${MIN_REASON_CHARS} characters).`)
   return issues
 }

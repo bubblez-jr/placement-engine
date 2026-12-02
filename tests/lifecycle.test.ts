@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { verifyChain } from '../src/audit/chain'
-import { approvalOf, decisionRecords, describeEvent, placementOf, tasksFrom } from '../src/audit/records'
+import { approvalOf, decisionRecords, describeEvent, placementOf, statusLine, tasksFrom } from '../src/audit/records'
 import { isPlacementEvent } from '../src/audit/snapshot'
 import { SCENARIOS } from '../src/data/households'
 import { STAFF } from '../src/data/staff'
@@ -178,7 +178,9 @@ describe('no double bookings', () => {
     expect(r.result.recommendedId).toBe(pid) // back-to-back: free from 2 Dec
     d = (await cmdDecide(r.data, officer2, 'S-2', accept(pid, { startDate: '2026-12-02' }), review)).data
     const e = (await refused(cmdExtendStay(d, officer, 1, { newEnd: '2026-12-09', reason: 'Move-on offer delayed by a week.' }))) as ValidationError
-    expect(e.issues[0].message).toMatch(/not free for those dates: Held for another case until/)
+    expect(e.issues[0].message).toMatch(
+      /not free for all of those nights \(Held for another case until 10:00 on 3 Nov\)\. The stay cannot be made any longer there now/,
+    )
     d = (await cmdExtendStay(d, officer, 1, { newEnd: '2026-11-30', reason: 'Settled home offered from 30 November.' })).data
     expect(stateOf(d, 1, at('10:30')).currentEnd).toBe('2026-11-30')
   })
@@ -389,5 +391,53 @@ describe('tasks through the store', () => {
     const { d, s } = await search(await seed(at('09:00'), TODAY), officer, 'brief', 'S-1')
     const r = await cmdDecide(d, { ...officer, seeded: true }, s.id, accept(s.recommendedId!), review)
     expect(r.record.snapshot.notes.at(-1)).toMatch(/^Seeded demo history: synthetic/)
+  })
+})
+
+describe('changing the planned end through the store (A.1 regression)', () => {
+  it('works for a held placement and in every later live state, and the new end is what every view reads', async () => {
+    let { d, s } = await search(await seed(at('09:00'), TODAY), officer, 'brief', 'S-1')
+    d = (await cmdDecide(d, officer, s.id, accept(s.recommendedId!), review)).data
+    const change = async (newEnd: string, now: string) => {
+      const r = await cmdExtendStay(d, as('u-ta-1', now), 1, { newEnd, reason: 'Move-on offer moved by the landlord.' })
+      d = r.data
+      expect(stateOf(d, 1, now).currentEnd).toBe(newEnd)
+      expect(statusLine(d.chain, decisionRecords(d.chain)[0], now)).toMatch(`Planned to end`)
+    }
+    await change('2027-06-01', at('10:05')) // held: the officer's own fresh placement
+    await change('2027-03-01', at('10:06'))
+    const steps: Parameters<typeof cmdTransition>[3][] = [
+      { action: 'confirm_provider', contactName: 'Mo Patel', providerReference: 'NL-1' },
+      { action: 'offer', method: 'phone' },
+      { action: 'accept' },
+      { action: 'check_in', checkedInOn: TODAY },
+    ]
+    for (const [i, input] of steps.entries()) {
+      d = (await cmdTransition(d, officer, 1, input)).data
+      await change(`2027-0${4 + i}-01`, at(`10:1${i}`))
+      await change(`2027-0${3}-2${i}`, at(`10:2${i}`))
+    }
+    expect((await verifyChain(d.chain)).ok).toBe(true)
+  })
+  it('refuses, at the store, an end in the past for a household still living there', async () => {
+    let { d, s } = await search(await seed(at('09:00'), TODAY), officer, 'brief', 'S-1')
+    d = (await cmdDecide(d, officer, s.id, accept(s.recommendedId!), review)).data
+    for (const input of [
+      { action: 'confirm_provider', contactName: 'Mo Patel', providerReference: 'NL-1' },
+      { action: 'offer', method: 'phone' },
+      { action: 'accept' },
+      { action: 'check_in', checkedInOn: TODAY },
+    ] as const)
+      d = (await cmdTransition(d, officer, 1, input)).data
+    const later = as('u-ta-1', at('10:00', '2026-11-20'), '2026-11-20')
+    const e = (await refused(cmdExtendStay(d, later, 1, { newEnd: '2026-11-10', reason: 'They told us they left last week.' }))) as ValidationError
+    expect(e.issues[0]).toMatchObject({ path: 'ext-newEnd', message: expect.stringMatching(/record the move-out instead/) })
+  })
+  it('a warning (past the provider’s availability) never stops the change', async () => {
+    let { d, s } = await search(await seed(at('09:00'), TODAY), officer, 'brief', 'S-1')
+    d = (await cmdDecide(d, officer, s.id, accept(s.recommendedId!), review)).data
+    d = { ...d, properties: d.properties.map(p => (p.id === s.recommendedId ? { ...p, availableUntil: '2027-01-01' } : p)) }
+    d = (await cmdExtendStay(d, officer, 1, { newEnd: '2027-06-01', reason: 'Long wait for a settled home.' })).data
+    expect(stateOf(d, 1, at('10:30')).currentEnd).toBe('2027-06-01')
   })
 })

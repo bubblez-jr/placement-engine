@@ -6,7 +6,7 @@ import { taskOwnerChoices } from '../store/commands'
 import { describeEvent } from '../audit/records'
 import type { ChainRecord, DecisionRecord } from '../audit/chain'
 import type { PlacementEvent } from '../audit/snapshot'
-import { formatDate, formatDateTime, formatUkTimeOn, ukDate } from '../engine/dates'
+import { daysBetween, formatDate, formatDateTime, formatUkTimeOn, ukDate } from '../engine/dates'
 import { EMERGENCY_REASON_LABEL, MOVE_ON_ROUTE_LABEL } from '../engine/decision'
 import { check } from '../engine/permissions'
 import {
@@ -17,6 +17,7 @@ import {
   DESTINATION_LABEL,
   LIFECYCLE,
   LIVE,
+  MIN_REASON_CHARS,
   nextActions,
   OFFER_METHOD_LABEL,
   sharedStayDay,
@@ -32,12 +33,11 @@ import {
 } from '../engine/placement'
 import { EXCEPTION_LABEL } from '../engine/policy'
 import { quoted } from '../engine/text'
-import { conflictsFor, occupancyMessage } from '../engine/occupancy'
 import { dueText, ESCALATION_LABEL, ownerLabel, TASK_KIND_LABEL, validateCancel, validateCompletion, validateReassign, type Task } from '../engine/tasks'
 import { ROLE_LABEL } from '../engine/permissions'
 import type { Issue, MoveOutDestination, OfferMethod, PlacementAction, PlacementState, TaskOwner } from '../engine/types'
-import { ValidationError } from '../engine/validate'
-import { ErrorSummary, Field, FieldError, fieldA11y, NotAllowed } from './bits'
+import { isRealDate, ValidationError } from '../engine/validate'
+import { ErrorSummary, Field, FieldError, fieldA11y, NotAllowed, WarningList } from './bits'
 import { Icon } from './icons'
 
 // Pieces shared by the placement page, the Tasks and Approvals screens and the
@@ -325,7 +325,9 @@ export function PlacementActions({ p }: { p: Placement }) {
   const user = useUser()
   const [open, setOpen] = useState<PlacementAction | null>(null)
   const [v, setV] = useState<Omit<TransitionInput, 'action'>>(empty)
-  const [done, setDone] = useState<string | null>(null)
+  const [saved, setDone] = useState<{ seq: number; text: string } | null>(null)
+  // A "saved" line shows only while its record is the latest about this placement.
+  const done = saved && saved.seq === latestRecordSeq(p) ? saved.text : null
   const allowed = check(user, 'act_on_placement')
   const actions = nextActions(p)
   const set = (patch: Partial<TransitionInput>) => setV(x => ({ ...x, ...patch }))
@@ -395,7 +397,7 @@ export function PlacementActions({ p }: { p: Placement }) {
           onSubmit={async () => {
             const r = await transition(p.seq, input)
             setOpen(null)
-            setDone(`Saved as record #${r.seq}.`)
+            setDone({ seq: r.seq, text: `Saved as record #${r.seq}.` })
           }}
           intro="This adds a sealed record with your name and the time. The decision record is not changed."
         >
@@ -416,6 +418,13 @@ export function PlacementActions({ p }: { p: Placement }) {
                     label="Provider’s booking reference"
                     value={v.providerReference ?? ''}
                     onChange={x => set({ providerReference: x })}
+                    issues={issues}
+                  />
+                  <TextInput
+                    id="pl-unitReference"
+                    label="Room or unit, if the provider gave one (optional)"
+                    value={v.unitReference ?? ''}
+                    onChange={x => set({ unitReference: x })}
                     issues={issues}
                   />
                 </div>
@@ -567,44 +576,107 @@ export function OutOfHours({ p }: { p: Placement }) {
   )
 }
 
-/** Change the planned end of a live stay. */
+/** The sequence number of the latest record about a placement, so a "saved" message only shows while it is still the latest. */
+export function latestRecordSeq(p: Placement): number {
+  return Math.max(p.seq, ...p.steps.map(x => x.seq), ...p.extensions.map(x => x.seq))
+}
+
+/** The planned stay as it stands, for every state (a held placement too), with how it changed. */
+export function PlannedStay({ p }: { p: Placement }) {
+  const start = p.checkedInOn ?? p.startDate
+  const nights = daysBetween(start, p.currentEnd)
+  const last = p.extensions[p.extensions.length - 1]
+  return (
+    <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2" id="planned-stay">
+      <div>
+        <dt className="eyebrow">Planned stay</dt>
+        <dd className="num mt-0.5">
+          <b>
+            {formatDate(start)} to {formatDate(p.currentEnd)}
+          </b>{' '}
+          ({nights} night{nights === 1 ? '' : 's'})
+          {last && (
+            <span className="block text-xs text-muted">
+              Planned end changed {p.extensions.length === 1 ? 'once' : `${p.extensions.length} times`}, last by {last.actor.name} on {formatDateTime(last.at)}.
+              At the decision it was {formatDate(p.plannedEnd)}.
+            </span>
+          )}
+        </dd>
+      </div>
+      {p.unitReference && (
+        <div>
+          <dt className="eyebrow">Room or unit</dt>
+          <dd className="mt-0.5">{p.unitReference} (as the provider gave it)</dd>
+        </div>
+      )}
+    </dl>
+  )
+}
+
+/** Change the planned end of a live stay: shorten or extend it. */
 export function ExtendStay({ p }: { p: Placement }) {
-  const { extendStay, occupancy } = useApp()
+  const { extendStay, occupancy, data, now } = useApp()
   const user = useUser()
   const [open, setOpen] = useState(false)
   const [newEnd, setNewEnd] = useState('')
   const [reason, setReason] = useState('')
-  if (!LIVE.includes(p.state) || !check(user, 'act_on_placement').ok) return null
+  const [saved, setSaved] = useState<{ seq: number; text: string } | null>(null)
+  const ctx = { today: ukDate(now), occupancy, property: data.properties.find(x => x.id === p.propertyId) }
+  const savedNote =
+    saved && saved.seq === latestRecordSeq(p) ? (
+      <p role="status" id="extend-saved" className="flex items-start gap-1.5 text-sm text-good">
+        <Icon name="check" size={15} className="mt-[3px] shrink-0" />
+        {saved.text}
+      </p>
+    ) : null
+  if (!LIVE.includes(p.state) || !check(user, 'act_on_placement').ok) return savedNote
   if (!open)
     return (
-      <button id="extend-stay" type="button" className="btn" onClick={() => (setOpen(true), setNewEnd(p.currentEnd))}>
-        Change the planned end
-      </button>
+      <div className="grid gap-2">
+        <div>
+          <button id="extend-stay" type="button" className="btn" onClick={() => (setOpen(true), setNewEnd(p.currentEnd), setReason(''), setSaved(null))}>
+            Change the planned end
+          </button>
+        </div>
+        {savedNote}
+      </div>
     )
-  const clashes = /^\d{4}-\d{2}-\d{2}$/.test(newEnd) ? conflictsFor(occupancy, p.propertyId, p.checkedInOn ?? p.startDate, newEnd, p.seq) : []
+  const live = isRealDate(newEnd) ? validateExtension(p, { newEnd, reason: 'x'.repeat(MIN_REASON_CHARS) }, ctx) : []
   return (
     <ActionForm
       id="extend-form"
       submitLabel="Save the new end date"
       onCancel={() => setOpen(false)}
-      validate={() =>
-        validateExtension(
-          p,
-          { newEnd, reason },
-          clashes.map(c => ({ message: occupancyMessage(c, p.caseRef) })),
-        )
-      }
+      validate={() => validateExtension(p, { newEnd, reason }, ctx)}
       onSubmit={async () => {
-        await extendStay(p.seq, { newEnd, reason })
+        const previous = p.currentEnd
+        const r = await extendStay(p.seq, { newEnd, reason })
+        setSaved({ seq: r.seq, text: `Planned end changed from ${formatDate(previous)} to ${formatDate(newEnd)}. Saved as record #${r.seq}.` })
         setOpen(false)
       }}
-      intro="The store checks that nobody else holds the property for the new dates."
+      intro="Shorten or extend the stay. This adds a sealed record with your name, the time and your reason; the decision record is not changed. A longer stay is checked against everyone else’s holds and bookings for this property."
     >
       {issues => (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <TextInput id="ext-newEnd" type="date" label="New planned end" value={newEnd} onChange={setNewEnd} issues={issues} />
-          <TextInput id="ext-reason" label="Reason" value={reason} onChange={setReason} issues={issues} />
-        </div>
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field
+              id="ext-newEnd"
+              label="New planned end"
+              issues={issues}
+              hint={`Now ${formatDate(p.currentEnd)}. The stay ${p.checkedInOn ? 'started' : 'starts'} on ${formatDate(p.checkedInOn ?? p.startDate)}.`}
+            >
+              <input
+                {...fieldA11y('ext-newEnd', issues, 'ext-newEnd-hint')}
+                type="date"
+                className="input"
+                value={newEnd}
+                onChange={e => setNewEnd(e.target.value)}
+              />
+            </Field>
+            <TextInput id="ext-reason" label="Reason for the change" value={reason} onChange={setReason} issues={issues} />
+          </div>
+          <WarningList issues={live} title="Check before you save" />
+        </>
       )}
     </ActionForm>
   )

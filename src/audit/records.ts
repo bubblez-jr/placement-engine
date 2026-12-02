@@ -18,6 +18,7 @@ import {
   DESTINATION_LABEL,
   foldApproval,
   foldPlacement,
+  LIVE,
   OFFER_METHOD_LABEL,
   STATE_LABEL,
   type ApprovalView,
@@ -296,7 +297,7 @@ export function describeEvent(e: PlacementEvent): string {
       const d = b.details
       switch (d.action) {
         case 'confirm_provider':
-          return `Provider confirmed the booking: ${d.contactName}, reference ${d.providerReference}.`
+          return `Provider confirmed the booking: ${d.contactName}, reference ${d.providerReference}${d.unitReference ? `, room or unit ${d.unitReference}` : ''}.`
         case 'offer':
           return `Offered to the household (${OFFER_METHOD_LABEL[d.method].toLowerCase()}).${d.note ? ` Note: “${d.note}”` : ''}`
         case 'accept':
@@ -349,7 +350,7 @@ export function termsRows(r: DecisionRecord): [string, string][] {
   const p = terms.placement
   if (p) {
     rows.push(['Hold', `Until ${formatUkTimeOn(p.holdUntil)} (${p.holdHours} hours), unless the provider confirms`])
-    rows.push(['Planned stay', `${formatDate(s.decision.startDate)} to ${formatDate(p.plannedEnd)}`])
+    rows.push(['Planned stay at the decision', `${formatDate(s.decision.startDate)} to ${formatDate(p.plannedEnd)}`])
     if (p.emergency) rows.push(['Emergency reason', `${EMERGENCY_REASON_LABEL[p.emergency.reasonCode]}. “${p.emergency.reasonText}”`])
     if (p.moveOnPlan)
       rows.push([
@@ -403,5 +404,7 @@ export function statusLine(chain: ChainRecord[], r: DecisionRecord, now: IsoDate
         : a.status === 'out_of_hours'
           ? ' Placed out of hours, approval to follow.'
           : ` Exception ${a.status}.`
-  return `${p ? `Placement: ${STATE_LABEL[p.state].toLowerCase()}.` : 'No placement.'}${approval}`
+  const end =
+    p && LIVE.includes(p.state) ? ` Planned to end ${formatDate(p.currentEnd)}${p.extensions.length ? ` (changed from ${formatDate(p.plannedEnd)})` : ''}.` : ''
+  return `${p ? `Placement: ${STATE_LABEL[p.state].toLowerCase()}.` : 'No placement.'}${end}${approval}`
 }

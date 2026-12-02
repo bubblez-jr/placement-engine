@@ -28,6 +28,7 @@ import {
   OutOfHours,
   PlacementActions,
   PlacementHistory,
+  PlannedStay,
   SharedStayCounter,
   StateChip,
   Stepper,
@@ -270,17 +271,12 @@ Contact: ${by.name}, ${ruleset.councilName}`
               </p>
             )}
             <Stepper p={placement} />
+            <PlannedStay p={placement} />
             <div className="grid gap-2">
               <h3 className="text-sm font-semibold">Next step</h3>
               <PlacementActions p={placement} />
             </div>
             <OutOfHours p={placement} />
-            {placement.extensions.length > 0 && (
-              <p className="text-sm text-muted">
-                Planned end changed {placement.extensions.length} time{placement.extensions.length === 1 ? '' : 's'}; first planned for{' '}
-                {formatDate(placement.plannedEnd)}.
-              </p>
-            )}
             <div>
               <ExtendStay p={placement} />
             </div>

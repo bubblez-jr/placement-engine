@@ -184,6 +184,13 @@ export interface Property {
   selfContained: boolean
   bedrooms: number
   maxOccupants: number
+  /**
+   * How many identical rooms or flats of this description the provider offers
+   * (a hotel's family rooms, a block's studios). Absent on data from before
+   * room quantities: one. Which unit a household is in is not tracked; only
+   * how many are taken on each night (engine/occupancy.ts).
+   */
+  units?: number
   floor: number
   lift: boolean
   stepFree: boolean
@@ -668,7 +675,7 @@ export interface DecisionTerms {
 
 /** What each step of a placement records. Who and when come from the chain event. */
 export type TransitionDetails =
-  | { action: 'confirm_provider'; contactName: string; providerReference: string }
+  | { action: 'confirm_provider'; contactName: string; providerReference: string; unitReference?: string }
   | { action: 'offer'; method: OfferMethod; note?: string }
   | { action: 'accept'; note?: string }
   | { action: 'refuse'; householdReason: string }

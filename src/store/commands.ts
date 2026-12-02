@@ -15,7 +15,7 @@ import {
   type ConsentInput,
   type DecisionInput,
 } from '../engine/decision'
-import { conflictsFor, occupancyMessage, occupancyOf, OccupancyConflictError } from '../engine/occupancy'
+import { capacityFor, capacityMessage, occupancyOf, OccupancyConflictError, unitsOf } from '../engine/occupancy'
 import {
   LIVE,
   placementId,
@@ -199,11 +199,11 @@ export async function cmdDecide(
   // The search may be minutes old: check the property is still free right now.
   const plannedEnd = addDays(input.startDate, search.household.expectedNights)
   if (chosen && input.outcome !== 'no_suitable') {
-    const clashes = conflictsFor(occupancyNow(d, ctx.now), chosen.id, input.startDate, plannedEnd)
-    if (clashes.length)
+    const cap = capacityFor(occupancyNow(d, ctx.now), chosen.id, unitsOf(chosen), input.startDate, plannedEnd)
+    if (cap.full)
       throw new OccupancyConflictError(
-        `${chosen.label} was taken after this search ran (${clashes.map(c => occupancyMessage(c, search.household.caseRef)).join('; ')}). Run the search again to see what is free now.`,
-        clashes,
+        `${chosen.label} was taken after this search ran (${capacityMessage(cap, chosen, search.household.caseRef)}). Run the search again to see what is free now.`,
+        cap.overlapping,
       )
   }
 
@@ -319,13 +319,8 @@ export async function cmdExtendStay(d: AppData, ctx: CommandCtx, seq: number, in
   assertCan(ctx.user, 'act_on_placement')
   const { rec, p } = livePlacement(d, seq, ctx.now)
   const newEnd = (input.newEnd ?? '').trim()
-  const clashes = /^\d{4}-\d{2}-\d{2}$/.test(newEnd) ? conflictsFor(occupancyNow(d, ctx.now), p.propertyId, p.checkedInOn ?? p.startDate, newEnd, p.seq) : []
-  const issues = validateExtension(
-    p,
-    input,
-    clashes.map(c => ({ message: occupancyMessage(c, p.caseRef) })),
-  )
-  if (issues.length) throw new ValidationError(issues)
+  const issues = validateExtension(p, input, { today: ctx.today, occupancy: occupancyNow(d, ctx.now), property: d.properties.find(x => x.id === p.propertyId) })
+  if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
   return appendEvent(d, ctx, { rec }, { type: 'stay_extended', placementId: placementId(seq), previousEnd: p.currentEnd, newEnd, reason: input.reason!.trim() })
 }
 
