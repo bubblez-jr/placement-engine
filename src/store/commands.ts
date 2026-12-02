@@ -261,7 +261,7 @@ export async function cmdDecide(
         }
       : null,
   }
-  if (search.transferFrom && placing) terms.transferFrom = search.transferFrom
+  if (search.transferFrom) terms.transferFrom = search.transferFrom
   if (search.follows) terms.follows = search.follows
   const decision: DecisionV2 = {
     outcome: input.outcome,

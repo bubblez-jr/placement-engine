@@ -351,6 +351,16 @@ export function termsRows(r: DecisionRecord): [string, string][] {
   const rows: [string, string][] = [
     ['Exceptions', terms.exceptions.length ? `${terms.exceptions.map(x => EXCEPTION_LABEL[x]).join('; ')}. Needs a manager’s approval.` : 'None'],
   ]
+  if (terms.transferFrom)
+    rows.push([
+      'A move from',
+      `${terms.transferFrom.propertyLabel} (decision #${terms.transferFrom.seq}), ${s.decision.chosenPropertyId ? 'which stays live until the household moves in here' : 'where the household stays: nothing suitable was found'}`,
+    ])
+  if (terms.follows)
+    rows.push([
+      'Follows',
+      `The ${terms.follows.endedAs === 'hold_expired' ? 'lapsed hold' : `${terms.follows.endedAs} offer`} of ${terms.follows.propertyLabel} (decision #${terms.follows.seq})`,
+    ])
   const p = terms.placement
   if (p) {
     rows.push(['Hold', `Until ${formatUkTimeOn(p.holdUntil)} (${p.holdHours} hours), unless the provider confirms`])
@@ -401,7 +411,11 @@ function linkSentence(r: DecisionRecord): string {
   const t = r.snapshot.schema === 'placement-decision/2' ? r.snapshot.terms : undefined
   const parts: string[] = []
   if (t?.transferFrom)
-    parts.push(` A move for the household at ${t.transferFrom.propertyLabel} (decision #${t.transferFrom.seq}), which stays live until they move in here.`)
+    parts.push(
+      r.snapshot.decision.chosenPropertyId
+        ? ` A move for the household at ${t.transferFrom.propertyLabel} (decision #${t.transferFrom.seq}), which stays live until they move in here.`
+        : ` The search was for a move from ${t.transferFrom.propertyLabel} (decision #${t.transferFrom.seq}); the household stays there.`,
+    )
   if (t?.follows)
     parts.push(
       ` Follows the ${t.follows.endedAs === 'hold_expired' ? 'lapsed hold' : `${t.follows.endedAs} offer`} of ${t.follows.propertyLabel} (decision #${t.follows.seq}).`,

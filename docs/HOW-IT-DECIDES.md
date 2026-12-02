@@ -34,7 +34,7 @@ Every property is checked. A failed **block** removes it, with a reason the offi
 | Approved supplier                        | Supplier is on the council's DPS / framework                                                                                                                     | Procurement Act 2023; council contract                            |
 | Availability                             | Available on the date needed; availability not ended                                                                                                             | Council policy                                                    |
 | Stale availability _(warn)_              | Last confirmed more than 72 hours ago                                                                                                                            | Council policy                                                    |
-| Already held or booked                   | Another placement holds, has booked or occupies the property on any night of the stay (section 10). Dates only: nothing about the other household                | Council placement policy (one household per unit)                 |
+| Already held or booked                   | Every one of the property's units is held, booked or occupied on some night of the stay (section 10). Counts and dates only: nothing about the other households  | Council placement policy (one household per unit)                 |
 | Too few bedrooms                         | Below the LHA size criteria (couples share; under-10s share; same-sex under-16s share; 16+ own room)                                                             | HA 1996 s210; HA 1985 Part 10                                     |
 | Too large                                | More than 1 bedroom above need (keeps large homes for large families)                                                                                            | Council allocation policy                                         |
 | Accessible unit reserved                 | Adapted units go only to households whose access answers need a wheelchair-accessible home or an adapted bathroom                                                | Council allocation policy                                         |
@@ -127,9 +127,9 @@ They confirm they reviewed the full list. The record also logs when the list was
 
 At decision time the engine freezes a snapshot (`placement-decision/2`; records sealed by the MVP are `placement-decision/1` and still verify and render): the search, every candidate with every check, the policy version and hash, the properties as held, the decision, and the statutory clocks. It is serialised as canonical JSON (sorted keys) and hashed with SHA-256 together with the previous record's hash. Editing any past record breaks its hash and every hash after it. The audit log can check the whole chain, and has a tamper demonstration.
 
-Records sealed from phase 2 also hold the decision's **terms**: the exceptions it raised, the hold's end, the planned end, and for a family in shared accommodation the emergency reason and move-on plan. They show what applied at the time, whatever later changes.
+Records sealed from phase 2 also hold the decision's **terms**: the exceptions it raised, the hold's end, the planned end, and for a family in shared accommodation the emergency reason and move-on plan. From V3 they also hold, when there is one, the placement a move replaces and the earlier offer the decision follows (each by record number and hash). They show what applied at the time, whatever later changes.
 
-Later facts about a decision are their own records in the same chain (`placement-event/1`), each pointing to the decision's sequence number and hash: each step of the placement, a changed planned end, an approval or rejection, "placed out of hours, approval to follow", consent updates, tasks completed (with their evidence), reassigned or cancelled, and exports (who exported what, how, and a fingerprint of exactly what was exported). A task about a property rather than a case (a certificate) points to the property instead; an export of every placement points to nothing in particular.
+Later facts about a decision are their own records in the same chain (`placement-event/1`), each pointing to the decision's sequence number and hash: each step of the placement (a provider confirmation can carry the room or unit reference; a move-out closed by a transfer points at the decision the household moved to), a changed planned end, an approval or rejection, "placed out of hours, approval to follow", consent updates, tasks completed (with their evidence), reassigned or cancelled, and exports (who exported what, how, and a fingerprint of exactly what was exported). A task about a property rather than a case (a certificate) points to the property instead; an export of every placement points to nothing in particular.
 
 Statutory clocks set from the start date:
 
@@ -181,11 +181,30 @@ A decision that chooses a property starts a placement, **held** for the policy's
 | Cancelled                 | Held, confirmed, offered or accepted | A reason                                                                   |
 | Hold expired (worked out) | Held, at the hold's end              | Nothing is written: the property is simply free again                      |
 
-The planned end can be changed while the placement is live, with a reason, once the store has checked nobody else holds the property for the new dates. A refusal is recorded faithfully and goes to a manager to review; the product draws no conclusion from it about the council's duty.
+Providers can give a room or unit reference when they confirm ("Room 12"); it is recorded with the confirmation and shown against the booking.
+
+**Changing the planned end.** While the placement is live (held to moved in) the officer can shorten or extend the stay, with a reason of at least 10 characters. The placement page always shows the planned stay, and a saved change says "Planned end changed from X to Y. Saved as record #N". The new end must be after the stay starts, different from the current end, and not in the past (for a household still living there: "If the household has already left, record the move-out instead"). Shortening needs no other check. Extending checks only the nights being added against everyone else's holds, bookings and stays, counting rooms; if they clash, the refusal gives the latest end that is free now and suggests finding a move. Going past the six-week limit for shared accommodation, or past the date the provider says the property is available until, is a warning shown before saving, never a refusal. Every refusal says why and what to do instead, next to the field.
+
+A refusal is recorded faithfully and goes to a manager to review; the product draws no conclusion from it about the council's duty. The refused placement's page offers **Search again for this case**: a new search filled in from the sealed household and linked to the refusal, so the record shows what the officer did next. The same applies after a cancellation or a lapsed hold.
+
+When a placement ends before anyone moves in (refused, cancelled, hold lapsed), the tasks that were open just before close with it, each saying why ("Closed: the placement was cancelled by Sam Okafor on 2 Nov 2026 (record #12)"; a pending approval says "Nothing left to approve: …"). A task completed before the end keeps its sealed completion.
+
+### Transfers
+
+Moving a household from one placement to another (out of B&B into a self-contained flat, or away from a problem) is how an emergency placement is meant to end.
+
+- On a placement where the household has moved in, **Find a move** starts a search for the same case, filled in from the sealed household for the officer to review, linked to the placement it would replace. The case reference is kept, and the old placement is not raised as a duplicate.
+- The decision seals the link in its terms. The old placement stays live, and keeps its room, until the household has actually moved. Only one move from a placement can be live at a time.
+- Recording the move-in at the new placement also closes the old one as moved out on the same date, in the same step, its move-out pointing at the new decision: the two records point at each other, and the household is never without a room on the record. The move-in date cannot be before the household moved in at the old placement.
+- Out of shared accommodation, that completes the move-on plan and stops the six-week count and its tasks at the real move date.
+- If the new placement is refused, cancelled or its hold lapses, the old one is exactly as it was. A move decided after the household has already left the old placement is refused ("this is no longer a move").
+- The audit pack and its PDF tell linked decisions as one story, in the order the records were sealed.
 
 ### No double bookings
 
-A held placement occupies its nights until the hold ends; a confirmed, offered or accepted one is booked; a household that has moved in occupies from its move-in date, with no end while it stays past the planned end. Refused, cancelled and expired placements free the dates. Nights are counted so that a household leaving on the 10th and one arriving on the 10th do not clash. The check runs in every search (the gate above) and again when the decision is recorded. The properties screen shows who holds or occupies each unit, by case reference, and until when; availability stays the supplier's statement.
+A held placement occupies its nights until the hold ends; a confirmed, offered or accepted one is booked; a household that has moved in occupies from its move-in date, with no end while it stays past the planned end. Refused, cancelled and expired placements free the dates. Nights are counted so that a household leaving on the 10th and one arriving on the 10th do not clash. The check runs in every search (the gate above), again when the decision is recorded, and when a stay is extended. The properties screen shows who holds or occupies each unit, by case reference, and until when; availability stays the supplier's statement.
+
+**Rooms and units.** A property can stand for several identical rooms or flats (`units`; a hotel's family rooms, a block of studios). Data from before room quantities has no `units` and is one unit. Which room a household is in is not tracked, because the rooms are the same: occupancy is a count over time. A property is ruled out only when every unit is taken on some night of the requested stay, working out the most taken on any one night, so three stays that each overlap the request but never all at once do not fill three rooms. The message gives counts and dates only ("All 3 rooms are taken from 5 Dec until 8 Dec, or sooner if a hold ends unconfirmed at 10:00 on 2 Dec"); a property with one unit keeps the messages it always had. The properties screen says "2 of 3 rooms free today". A property import cannot remove a property, or give it fewer units, while more of them are held, booked or lived in than the file leaves.
 
 ### Manager approval
 
@@ -197,7 +216,7 @@ The placement page counts the days used against the six-week limit, from the mov
 
 ### Tasks
 
-Every warning that needs action becomes a task with an owner (a person or a role's queue), a due time and an escalation level worked out from the due time and now: due soon (24 hours before), overdue, then escalated to the manager after 2 days (to the head of service for a manager's task). Date-only deadlines fall due at 17:00 UK time. Working days are Monday to Friday; bank holidays are not in the demo.
+Every warning that needs action becomes a task with an owner (a person or a role's queue), a due time and an escalation level worked out from the due time and now: due soon (24 hours before), overdue, then escalated to the manager after 2 days (to the head of service for a manager's task). Every count of tasks in the product (the Tasks summary, the menu badge, the overview, a placement's tasks, supply tasks) uses one definition (`taskCounts`): **open**; **due soon**; **overdue**, which includes escalated, because an escalated task is overdue by definition; and **escalated**, the overdue tasks raised to a manager. Date-only deadlines fall due at 17:00 UK time. Working days are Monday to Friday; bank holidays are not in the demo.
 
 | Task                                         | Owner                       | Due                                                  |
 | -------------------------------------------- | --------------------------- | ---------------------------------------------------- |
@@ -206,7 +225,7 @@ Every warning that needs action becomes a task with an owner (a person or a role
 | Ask for consent, when it was not asked       | Deciding officer            | 7 days from the start                                |
 | Confirm with the provider before a hold ends | Deciding officer            | The hold's end (appears 4 hours before)              |
 | Approve or reject an exception               | Team manager queue          | The hold's end; out of hours, 10:00 next working day |
-| Review a refusal                             | Team manager queue          | 17:00 the next working day                           |
+| Review a refusal                             | Team manager queue          | The next 17:00 on a working day                      |
 | Move-on reviews and the six-week ladder      | Plan owner, managers        | Days 7, 14, 21, 28, 35 and 42                        |
 | Planned stay or availability ending          | Deciding officer            | The end date (appears 14 days before)                |
 | Certificate expiring within 60 days          | Supply and compliance queue | The expiry date; urgent during a placement           |

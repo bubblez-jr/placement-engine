@@ -72,6 +72,30 @@ Write `docs/TEST-MATRIX.md`: every scenario for room quantities, property import
 - **Refusals:** the household's reason recorded; the manager-review task created and completable; the unit freed; what the officer can do next (a new search for the same case, linked to the refusal); no legal conclusion drawn by the product; refusal of a transfer offer.
 - **Transfers and quantities:** as A.3 and A.4, including two transfers competing for the last room.
 
+### Phase A: what was built (branch `v3-pilot-readiness`)
+
+- **A.1.** Reproduced through the real UI on both builds, as an officer and a manager, on the seeded placements and on a fresh one in every live state, shortening and extending. No change threw an error, but on a held placement (every fresh decision, and the seeded override) the page never showed the planned end, so after saving the only date on the page was the original one ("first planned for …"): the change looked as if it had failed. No change ever said it was saved, and in later states the previous step's "Saved as record #N" stayed on screen. A household still living there could have its planned end put in the past, which silently made its stay open-ended. Refusals did not say what to do instead. All fixed (`validateExtension` in `engine/placement.ts`, `ExtendStay` and `PlannedStay` in `ui/placement.tsx`); regression tests in `tests/placement.test.ts` and `tests/lifecycle.test.ts`; walkthrough checks in every live state.
+- **A.2.** `taskCounts()` in `engine/tasks.ts` is the one definition; every count uses it, and the labels say what they count.
+- **A.3.** `units` on a property; `capacityFor()` counts the most held or occupied on any one night (`engine/occupancy.ts`), used by the search gate, the decide-time re-check and a changed planned end. Property imports are checked by `cmdImportProperties` (`data/csv.ts`, `engine/inventory.ts`). The seeded Atlas Lodge has three family rooms, one taken.
+- **A.4.** `engine/transfer.ts`; `cmdSearch` and `cmdDecide` take and seal the link; `cmdTransition` closes the old placement with the move-in. "Find a move" and "Search again for this case" on the placement page (`MovePanel`).
+- **A.5.** `docs/TEST-MATRIX.md`, `tests/matrix.test.ts`, `tests/transfer.test.ts`.
+
+### Phase A decisions and deviations
+
+- **"Find a move" is offered once the household has moved in**, not from every live state. Before move-in, placing the household elsewhere is a cancellation followed by **Search again for this case** (linked to the cancelled placement); a "move" from a placement nobody lives in would leave two holds for one household and nothing for the move-in to close.
+- **The old placement's move-out on a transfer** records the destination "other temporary accommodation", the reason "Transferred to <property> (decision #N)", and a structured `transferredTo` link (record number and hash). The spec's reason "transferred" is carried by that link; the words say where.
+- **Only one move from a placement can be live** at a time; a second is refused at decision time with what to do ("Carry that on, or cancel it first"). A move decided after the household has left the old placement is refused.
+- **A move-in at the new placement cannot be dated before the household moved in at the old one**, because the old placement is closed on that date.
+- **A new search can follow a refused offer, a cancelled placement or a lapsed hold**, not only a refusal; the decision seals `follows` the same way. After a refused move it carries both links. A "no suitable option" decision on a move search also seals the link, as evidence the move was looked for.
+- **Changing the planned end:** a new rule refuses a planned end in the past for a live stay (for a household in residence the message says to record the move-out). Only the nights being added are checked for clashes; shortening needs no check. Going past the six-week limit or past the provider's availability date is a warning shown before saving, not a refusal: the officer may need to record a longer stay that is already happening. The rule-set's "beyond the six-week limit" exception is raised only at decision time, as before; a later extension past the limit does not create a new approval (the day-42 task and the breach still follow from the real dates).
+- **Rooms are counted, not tracked.** The provider's room or unit reference is recorded with the confirmation and shown, but two bookings could carry the same reference; nothing checks it, because the rooms are identical and the count is what matters. The properties screen lists each booking with its case reference and room reference, rather than a numbered list of rooms.
+- **At most 200 units** per property row: more looks like a typing error.
+- **Import refusals give the property, counts and dates**, not the case references of the households affected (the properties screen shows those to staff who need them).
+- **Moving availability dates under a live stay is allowed, with a warning**, because the supplier's statement is the supplier's; the placement's "availability ending" task follows. Fewer units or a removal under a live stay is refused. Past stays never count.
+- **Imports are still not sealed in the chain.** Phase C makes each import a recorded event; `cmdImportProperties` already returns what was added, updated and removed, and the warnings.
+- **Tasks close with their placement.** When a placement is refused, cancelled or its hold lapses, the tasks open just before close with a note saying why, rather than vanishing; this is derived, not stored, and a completion sealed earlier stands. Placements recorded before tasks existed are not given closed tasks.
+- **The refusal review is due at the next 17:00 on a working day** (the same day if recorded before 17:00 on a working day), as it already was; the documentation now says so rather than "17:00 the next working day".
+
 ## Phase B: hosted mode (points 4, 5, 6)
 
 The product gains a second mode. **Demo mode** is today's app. **Hosted mode** has real sign-in and one shared database, and is what a council pilot uses.

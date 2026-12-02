@@ -294,3 +294,36 @@ describe('a new search after a refusal (A.5 refusals)', () => {
     expect(story[story.length - 1].text).toMatch(/Follows the refused offer of .* \(decision #1\)/)
   })
 })
+
+describe('a move search that finds nothing suitable', () => {
+  it('seals the link as evidence the move was looked for, and leaves the household where it is', async () => {
+    const d0 = await inBnb()
+    const now = at('10:00', '2026-11-20')
+    const s = await cmdSearch(d0, officer(now), household('outofhours', { needFrom: '2026-11-23' }, '2026-11-20'), {
+      id: 'S-NONE',
+      travel: estimateProvider,
+      transferFrom: 1,
+    })
+    // Pretend nothing passed: a "no suitable option" decision is only valid when no option is eligible.
+    const none = { ...s.result, candidates: s.result.candidates.map(c => ({ ...c, eligible: false })), recommendedId: null }
+    const d = { ...s.data, searches: [none, ...s.data.searches.filter(x => x.id !== 'S-NONE')] }
+    const dec = await cmdDecide(
+      d,
+      officer(now),
+      'S-NONE',
+      {
+        outcome: 'no_suitable',
+        chosenPropertyId: null,
+        reasonText: 'Rang the leasing team and two providers; nothing one-bed until January.',
+        startDate: '2026-11-23',
+        confirmedFullListReviewed: true,
+      },
+      review,
+    )
+    expect(dec.record.snapshot.terms?.transferFrom?.seq).toBe(1)
+    expect(placement(dec.data, 1, now).state).toBe('checked_in')
+    expect(linkedStoryOf(dec.data.chain, dec.record).at(-1)?.text).toMatch(
+      /The search was for a move from Atlas Lodge, family rooms \(decision #1\); the household stays there\./,
+    )
+  })
+})

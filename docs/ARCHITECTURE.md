@@ -21,8 +21,10 @@ src/
     permissions.ts   can(user, action, context): the role × action matrix; assertCan() throws PermissionError
     decision.ts      decision and consent rules; exceptions; the six-week emergency reason and move-on plan
     placement.ts     placement state machine: steps, what each needs, approval gating, extensions, foldPlacement()
-    occupancy.ts     who holds or occupies which property when, as night ranges; conflict messages
-    tasks.ts         deriveTasks(): every task at `now`, idempotent, with escalation; completion rules
+    occupancy.ts     who holds or occupies which property when, as night ranges; units counted over time (capacityFor), messages
+    transfer.ts      moves between placements and searches after an offer ended: when they are open, the links, decide-time checks
+    inventory.ts     what an import would do to households already placed: removals and fewer units refused, availability flagged
+    tasks.ts         deriveTasks(): every task at `now`, idempotent, with escalation; completion rules; taskCounts(), the one way to count
     policy.ts        hold, approval, ladder and task parameters (defaults for older policy versions)
     text.ts          quoting someone's words
     bedrooms.ts      LHA size criteria (bedroom need), family test
@@ -50,7 +52,7 @@ src/
     exports.ts       the case note, the placements CSV and the decision JSON, built from sealed records
     ruleset.ts       rule-set hashing
   auth/            AuthProvider interface, DemoAuth (labelled demo sign-in), session context
-  data/            synthetic demo data (households, properties, places, staff) + CSV import/export
+  data/            synthetic demo data (households, properties, places, staff) + CSV import/export (checked row by row, all or nothing)
   store/
     data.ts          AppData (schema 2), seed
     migrate.ts       schema 1 → 2 on load
@@ -73,9 +75,11 @@ docs/examples/     two synthetic household files in the import format
 4. **New placement** builds a `Household`, typed, or imported from a file (`cmdImportHousehold` reads it and stamps who imported it; it never searches), with places picked from the synthetic examples or found by postcode. `cmdSearch` works out occupancy at that moment and calls `runSearch()`, which validates the household first and refuses on errors, then asks the travel provider for journeys (below). The `SearchResult` keeps the warnings, who ran it, where its journey times came from and which subsidy figures its costs used.
 5. Screens read the stored result. Opening the results, property details and the comparison updates a review log kept in memory.
 6. `cmdDecide` checks the decision, consent and six-week rules, checks again that nobody has taken the property since the search ran, builds a `placement-decision/2` snapshot with the signed-in actor, the consent record and the decision's terms (exceptions, hold, planned end, move-on plan), computes statutory clocks, appends it to the hash chain and stores it. A later consent answer is a `placement-event/1` record pointing to the decision.
-7. The placement page, the Tasks and Approvals screens and the properties screen show what `audit/records.ts` and the engine work out from the chain, the inventory and `now`: placements, occupancy, approvals and tasks. Each step, approval, extension and task completion is a command that appends a `placement-event/1` record (step 6).
-8. The audit pack renders from the sealed records only, never from live data, through `audit/records.ts` so schema-1 and V2 records share one code path. The PDF does the same. Its only time-dependent line, where things stand now, is labelled as worked out when the pack was opened.
-9. Exports (`cmdExport`) build the case note, CSV or JSON from sealed records, seal a `records_exported` event with a SHA-256 fingerprint of the content, and only then hand the content to the screen to download or copy ([INTEGRATION.md](INTEGRATION.md)).
+7. The placement page, the Tasks and Approvals screens and the properties screen show what `audit/records.ts` and the engine work out from the chain, the inventory and `now`: placements, occupancy, approvals and tasks. Each step, approval, extension and task completion is a command that appends a `placement-event/1` record (step 6). Recording the move-in at a transfer's new placement appends two records in one command: the move-in, then the old placement's move-out on the same date pointing at the new decision.
+8. **Find a move** and **Search again for this case** open the form with the sealed household of the linked decision; `cmdSearch` takes the link (`transferFrom`, `follows`, by record number), checks it (`validateSearchLinks`) and stores it on the search; `cmdDecide` checks a move is still a move (`transferDecisionBlock`) and seals the link in the decision's terms.
+9. Property imports go through `cmdImportProperties`: the CSV is parsed and checked row by row (`data/csv.ts`), then `validateInventoryChange` (`engine/inventory.ts`) refuses a change that would take a room away from a household; any error and nothing changes.
+10. The audit pack renders from the sealed records only, never from live data, through `audit/records.ts` so schema-1 and V2 records share one code path. The PDF does the same. Its only time-dependent line, where things stand now, is labelled as worked out when the pack was opened.
+11. Exports (`cmdExport`) build the case note, CSV or JSON from sealed records, seal a `records_exported` event with a SHA-256 fingerprint of the content, and only then hand the content to the screen to download or copy ([INTEGRATION.md](INTEGRATION.md)).
 
 ## Journey times
 
@@ -109,11 +113,21 @@ Stored (sealed) facts: decisions with their terms, each placement step, changed 
 
 A chain record is `{ seq, prevHash, rowHash, snapshot }` with `rowHash = sha256(seq|prevHash|canonical(snapshot))`, unchanged since the MVP. The payload under `snapshot` is a union: `placement-decision/1` (sealed by the MVP, read only), `placement-decision/2` (with `terms` from phase 2), or `placement-event/1` (consent updates, placement steps, changed planned ends, approvals, out-of-hours approval to follow, and task completions, reassignments and cancellations). An event points to its decision (`about`), or, for a task about a property, to the property (`about: null`, `propertyId`). The key keeps its MVP name so old records and exported JSON read the same way.
 
+V3 phase A adds no storage change either. New facts are new optional fields: `units` on a property (absent: one), a room or unit reference on a provider confirmation, `transferFrom` and `follows` on a search and in a decision's terms, `transferredTo` on a move-out closed by a transfer. Old records read without them. `tests/matrix.test.ts` (Q18) loads both fixtures and checks every property reads as one unit and the chains verify.
+
 Migration (`store/migrate.ts`) never touches a sealed record; schema-1 records verify as they are. Schema 2 is written under a new key and the schema-1 copy is left in place, so returning to the earlier deployment loses nothing. Phase 2 adds no storage change: its records are new payload types in the same chain. Phase 3 adds none either: its new fields (journey provenance, the subsidy status, place sources, the import record) are optional and read with defaults, and the export record is a new event type (`records_exported`; `about` and `caseRef` are null for an export of every placement). Decisions sealed before phase 2 have no `terms` and are read as a placement held from the decision time under the default policy, with no exceptions (`placementBaseOf()` in `audit/records.ts`). `tests/fixtures/schema1-localstorage.json` was produced by the MVP code and `tests/fixtures/schema2-localstorage.json` by the phase 1 code; both are regression fixtures.
 
 ## Demo history
 
 A fresh browser, and "Reset demo data", get synthetic history from `store/demo.ts`: the same commands an officer uses, run at backdated times as the synthetic staff member who would have acted, so every permission and rule is checked and every record verifies. Each record carries a "Seeded demo history" note and the placement page labels it.
+
+## Notes for the hosted backend (phase B)
+
+- Every phase A rule is in a pure engine function and enforced by a `cmd*` command, so a server can run the same commands inside one transaction: `capacityFor` for room counts (search gate, `cmdDecide`, `cmdExtendStay`), `validateInventoryChange` for imports, `validateSearchLinks` and `transferDecisionBlock` for moves.
+- `cmdTransition` for a transfer's move-in appends two records (the move-in, then the old placement's move-out). They must be written in the same transaction; the browser version builds both before saving either.
+- Commands that must be serialised per council for the occupancy guarantee: `cmdDecide` (a room can be taken), `cmdExtendStay` (nights added), `cmdImportProperties` (units reduced or a property removed), `cmdTransition` (move-in closing another placement). The decide-time and extension checks read occupancy at that moment, so with the council's chain lock they become a guarantee.
+- Imports are not yet sealed records; phase C makes each one a recorded event (who, when, the file's fingerprint, what changed). `cmdImportProperties` already returns what was added, updated and removed, and the warnings.
+- Task closure when a placement ends is derived, not stored (`closedWithPlacement`), so reminder emails (phase C) should be generated only for `status: 'open'` tasks.
 
 ## Moving to a pilot
 
