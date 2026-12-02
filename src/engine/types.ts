@@ -717,6 +717,16 @@ export type TransitionDetails =
 export type ExportFormat = 'decision_json' | 'case_note' | 'audit_pdf' | 'placements_csv'
 
 /** Who a task belongs to: a named person, or a role's shared queue. */
+export type StaffChange = 'invited' | 'role_changed' | 'deactivated' | 'reactivated'
+
+/** A member of staff as recorded in a staff change: who, in which role. */
+export interface StaffMemberRef {
+  userId: string
+  name: string
+  role: StaffRole
+  team: string
+}
+
 export type TaskOwner = { kind: 'user'; userId: string; name: string; role: StaffRole } | { kind: 'role'; role: StaffRole }
 
 /**
@@ -741,6 +751,14 @@ export type PlacementEventBody =
   | { type: 'task_completed'; taskId: string; title: string; evidence: string; reference: string }
   | { type: 'task_reassigned'; taskId: string; title: string; from: TaskOwner; to: TaskOwner; note: string }
   | { type: 'task_cancelled'; taskId: string; title: string; reason: string }
+  | {
+      /** Hosted mode: an administrator changed someone's access. Names and roles only; never an email address. */
+      type: 'staff_changed'
+      change: StaffChange
+      member: StaffMemberRef
+      /** For a role change: the role before */
+      previousRole?: StaffRole
+    }
   | {
       type: 'records_exported'
       format: ExportFormat

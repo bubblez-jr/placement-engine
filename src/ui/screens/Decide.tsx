@@ -76,7 +76,7 @@ export function Decide({ searchId, propertyId }: { searchId: string; propertyId?
   }
   const rs = s ? (data.rulesets.find(x => x.hash === s.rulesetHash) ?? data.rulesets[data.rulesets.length - 1]) : null
   const chosenProp = data.properties.find(p => p.id === input.chosenPropertyId)
-  const owners = placementOwners()
+  const owners = placementOwners(data)
   const allIssues = s && rs ? validateDecision(s, input, { property: chosenProp, ruleset: rs, owners }) : []
   if (!s) return <p>Search not found.</p>
   const issues: Issue[] = showErrors ? allIssues : []

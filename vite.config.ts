@@ -9,5 +9,5 @@ import { viteSingleFile } from 'vite-plugin-singlefile'
 export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), ...(mode === 'demo' ? [viteSingleFile()] : [])],
   build: mode === 'demo' ? { outDir: 'dist-demo', assetsInlineLimit: 100_000_000, chunkSizeWarningLimit: 10_000 } : { chunkSizeWarningLimit: 2_000 },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
+  test: { environment: 'node', include: ['tests/**/*.test.ts'], exclude: ['tests/db/**', 'node_modules/**'] },
 }))

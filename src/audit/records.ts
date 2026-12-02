@@ -26,6 +26,7 @@ import {
   type PlacementBase,
 } from '../engine/placement'
 import { deriveTasks, ownerLabel, type CaseFacts, type Task } from '../engine/tasks'
+import type { StaffChange, StaffMemberRef, StaffRole } from '../engine/types'
 import type { ChainRecord, DecisionRecord } from './chain'
 import { isDecisionSnapshot, isPlacementEvent, type DecisionSnapshot, type PlacementEvent } from './snapshot'
 
@@ -134,13 +135,15 @@ export function recordKind(r: ChainRecord): string {
       return `Task cancelled${about}`
     case 'records_exported':
       return p.event.format === 'placements_csv' ? 'Export of all placements' : `Export${about}`
+    case 'staff_changed':
+      return 'Staff access changed'
   }
 }
 
 export function caseRefOf(r: ChainRecord): string {
   if (isDecisionSnapshot(r.snapshot)) return r.snapshot.search.household.caseRef
   if (r.snapshot.caseRef) return r.snapshot.caseRef
-  return r.snapshot.event.type === 'records_exported' ? 'All placements' : 'Property task'
+  return r.snapshot.event.type === 'records_exported' ? 'All placements' : r.snapshot.event.type === 'staff_changed' ? 'Staff' : 'Property task'
 }
 
 export function actorNameOf(r: ChainRecord): string {
@@ -289,6 +292,21 @@ export function tasksFrom(chain: ChainRecord[], properties: Property[], ruleset:
   })
 }
 
+/** One plain sentence for a change to someone's access (hosted mode). */
+export function staffChangeText(change: StaffChange, m: StaffMemberRef, previousRole?: StaffRole): string {
+  const who = `${m.name} (${ROLE_LABEL[m.role].toLowerCase()}${m.team ? `, ${m.team}` : ''})`
+  switch (change) {
+    case 'invited':
+      return `Invited ${who}.`
+    case 'role_changed':
+      return `Changed the role of ${m.name} from ${previousRole ? ROLE_LABEL[previousRole].toLowerCase() : 'another role'} to ${ROLE_LABEL[m.role].toLowerCase()}.`
+    case 'deactivated':
+      return `Deactivated ${who}: they can no longer sign in to this council's data.`
+    case 'reactivated':
+      return `Reactivated ${who}.`
+  }
+}
+
 /** One plain sentence for a later record, for the placement history, the audit pack and the PDF. */
 export function describeEvent(e: PlacementEvent): string {
   const b = e.event
@@ -329,6 +347,8 @@ export function describeEvent(e: PlacementEvent): string {
       return `Task reassigned: ${b.title}, from ${ownerLabel(b.from)} to ${ownerLabel(b.to)}. Note: “${b.note}”`
     case 'task_cancelled':
       return `Task cancelled: ${b.title}. Reason: “${b.reason}”`
+    case 'staff_changed':
+      return staffChangeText(b.change, b.member, b.previousRole)
     case 'records_exported':
       return `Exported ${EXPORT_FORMAT_LABEL[b.format]}${b.records !== undefined ? ` (${b.records} placement${b.records === 1 ? '' : 's'})` : ''}, ${b.delivery === 'download' ? 'downloaded as a file' : 'copied out to paste elsewhere'}. Content fingerprint ${b.contentSha256.slice(0, 16)}.`
   }

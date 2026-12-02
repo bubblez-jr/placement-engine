@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useApp } from '../../store/app'
 import { useUser } from '../../auth/session'
-import { STAFF } from '../../data/staff'
+import { staffOf } from '../../store/data'
 import { check } from '../../engine/permissions'
 import { placementPolicyOf } from '../../engine/policy'
 import { isMine, isMyTeam, isOverdue, taskCounts, type Task } from '../../engine/tasks'
@@ -55,13 +55,13 @@ function Segmented<T extends string>({
 }
 
 export function Tasks() {
-  const { tasks, activeRuleset } = useApp()
+  const { tasks, activeRuleset, data } = useApp()
   const soonHours = placementPolicyOf(activeRuleset).taskDueSoonHours
   const user = useUser()
   const takesTasks = check(user, 'complete_task').ok
   const [scope, setScope] = useState<Scope>(takesTasks ? 'mine' : 'all')
   const [filter, setFilter] = useState<Filter>('open')
-  const inScope = tasks.filter(t => (scope === 'mine' ? isMine(t, user) : scope === 'team' ? isMyTeam(t, user, STAFF) : true))
+  const inScope = tasks.filter(t => (scope === 'mine' ? isMine(t, user) : scope === 'team' ? isMyTeam(t, user, staffOf(data)) : true))
   const shown = inScope.filter((t: Task) =>
     filter === 'open' ? t.status === 'open' : filter === 'late' ? isOverdue(t) : filter === 'done' ? t.status !== 'open' : true,
   )

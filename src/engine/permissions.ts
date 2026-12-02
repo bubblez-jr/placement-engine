@@ -33,6 +33,7 @@ export type Action =
   | 'reset_demo'
   | 'import_household'
   | 'export_records'
+  | 'manage_staff'
 
 export const ACTION_LABEL: Record<Action, string> = {
   run_search: 'run a placement search',
@@ -51,6 +52,7 @@ export const ACTION_LABEL: Record<Action, string> = {
   reset_demo: 'reset the demo data',
   import_household: 'import a household',
   export_records: 'export records',
+  manage_staff: 'invite staff or change their access',
 }
 
 export const ACTIONS = Object.keys(ACTION_LABEL) as Action[]
@@ -89,6 +91,7 @@ export const GRANTS: Record<StaffRole, ReadonlySet<Action>> = {
     'reset_demo',
     'import_household',
     'export_records',
+    'manage_staff',
   ]),
 }
 

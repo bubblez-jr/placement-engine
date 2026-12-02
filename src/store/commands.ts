@@ -43,6 +43,9 @@ import type {
   Property,
   Ruleset,
   SearchResult,
+  StaffChange,
+  StaffMemberRef,
+  StaffRole,
   StaffUser,
   TaskOwner,
 } from '../engine/types'
@@ -52,12 +55,11 @@ import { parseHouseholdImport, type HouseholdImport } from '../engine/householdI
 import { validateHousehold } from '../engine/validate'
 import { caseNoteText, decisionJson, exportFileName, placementsCsv } from '../audit/exports'
 import { sha256Hex } from '../audit/hash'
-import { STAFF } from '../data/staff'
 import { followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
 import { parsePropertiesCsv } from '../data/csv'
 import { applyImport, validateInventoryChange, type ImportMode } from '../engine/inventory'
 import type { TravelProvider } from '../travel/provider'
-import { activeRulesetOf, type AppData, type HashedRuleset, type ReviewLog } from './data'
+import { activeRulesetOf, staffOf, type AppData, type HashedRuleset, type ReviewLog } from './data'
 
 // Every change to app data goes through one of these. Each takes the actor
 // from the signed-in session (never from a form field), checks the
@@ -72,16 +74,24 @@ export interface CommandCtx {
   today: string
   /** Set only by the demo seed: every record it seals says so */
   seeded?: boolean
+  /**
+   * Hosted mode, for a council that has agreed real data may go in: records
+   * are then not labelled synthetic. Absent (the demo, and every council until
+   * then): every record says it is synthetic.
+   */
+  liveData?: boolean
 }
 
 const SYNTHETIC = 'SYNTHETIC DEMO DATA. Not a real household.'
+const SYNTHETIC_DECISION = 'SYNTHETIC DEMO DATA. Not a real household or property.'
 function notesFor(ctx: CommandCtx, notes: string[]): string[] {
-  return ctx.seeded ? [...notes, `${SEEDED_NOTE}: synthetic, sealed when the demo data was loaded, through the same commands as live use.`] : notes
+  const labelled = ctx.liveData ? notes.filter(n => n !== SYNTHETIC && n !== SYNTHETIC_DECISION) : notes
+  return ctx.seeded ? [...labelled, `${SEEDED_NOTE}: synthetic, sealed when the demo data was loaded, through the same commands as live use.`] : labelled
 }
 
 /** People a move-on plan or a task can be given to: everyone who acts on placements. */
-export function placementOwners(): StaffUser[] {
-  return STAFF.filter(u => can(u, 'act_on_placement'))
+export function placementOwners(d: Pick<AppData, 'staff'>): StaffUser[] {
+  return staffOf(d).filter(u => can(u, 'act_on_placement'))
 }
 
 export const EQUALITY_NOTE_MIN_CHARS = 30
@@ -209,7 +219,7 @@ export async function cmdDecide(
   const rs = d.rulesets.find(r => r.hash === search.rulesetHash) ?? d.rulesets.find(r => r.version === search.rulesetVersion)
   if (!rs) throw new Error('The policy version this search used is no longer held. Run the search again.')
   const chosen = input.chosenPropertyId ? d.properties.find(p => p.id === input.chosenPropertyId) : undefined
-  const issues = validateDecision(search, input, { property: chosen, ruleset: rs, owners: placementOwners() })
+  const issues = validateDecision(search, input, { property: chosen, ruleset: rs, owners: placementOwners(d) })
   if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
   if (input.outcome !== 'no_suitable' && !chosen) throw new Error('This property is no longer in the inventory. Run the search again.')
 
@@ -236,7 +246,7 @@ export async function cmdDecide(
   const policy = placementPolicyOf(rs)
   const exceptions = exceptionsFor(search, input, chosen, rs)
   const sixWeek = placing && sixWeekRuleApplies(search.household, chosen)
-  const owner = sixWeek ? placementOwners().find(u => u.id === input.moveOnPlan!.ownerUserId)! : null
+  const owner = sixWeek ? placementOwners(d).find(u => u.id === input.moveOnPlan!.ownerUserId)! : null
   const terms: DecisionTerms = {
     exceptions,
     approvalRequired: exceptions.length > 0,
@@ -289,7 +299,7 @@ export async function cmdDecide(
     decision,
     clocks: chosen ? statutoryClocks(search.household, chosen, rs, decision) : [],
     terms,
-    notes: notesFor(ctx, ['SYNTHETIC DEMO DATA. Not a real household or property.', search.travelProvider.disclaimer, rs.subsidy.source]),
+    notes: notesFor(ctx, [SYNTHETIC_DECISION, search.travelProvider.disclaimer, rs.subsidy.source]),
   }
   const record = await appendRecord(d.chain, snapshot)
   return { data: { ...d, chain: [...d.chain, record] }, record }
@@ -450,16 +460,17 @@ export async function cmdCompleteTask(d: AppData, ctx: CommandCtx, taskId: strin
 }
 
 /** People and role queues a task can be given to: anyone who can complete tasks. */
-export function taskOwnerChoices(): TaskOwner[] {
-  const users = STAFF.filter(u => can(u, 'complete_task')).map(u => ({ kind: 'user' as const, userId: u.id, name: u.name, role: u.role }))
-  const roles = [...new Set(STAFF.filter(u => can(u, 'complete_task')).map(u => u.role))].map(role => ({ kind: 'role' as const, role }))
+export function taskOwnerChoices(d: Pick<AppData, 'staff'>): TaskOwner[] {
+  const staff = staffOf(d)
+  const users = staff.filter(u => can(u, 'complete_task')).map(u => ({ kind: 'user' as const, userId: u.id, name: u.name, role: u.role }))
+  const roles = [...new Set(staff.filter(u => can(u, 'complete_task')).map(u => u.role))].map(role => ({ kind: 'role' as const, role }))
   return [...users, ...roles]
 }
 
 export async function cmdReassignTask(d: AppData, ctx: CommandCtx, taskId: string, input: { to?: TaskOwner | null; note?: string }) {
   assertCan(ctx.user, 'reassign_task')
   const task = openTask(d, ctx, taskId)
-  const to = input.to ? (taskOwnerChoices().find(o => JSON.stringify(o) === JSON.stringify(input.to)) ?? null) : null
+  const to = input.to ? (taskOwnerChoices(d).find(o => JSON.stringify(o) === JSON.stringify(input.to)) ?? null) : null
   const issues =
     input.to && !to
       ? [{ path: 'task-to', severity: 'error' as const, message: 'That person or queue cannot take tasks.' }]
@@ -475,6 +486,28 @@ export async function cmdCancelTask(d: AppData, ctx: CommandCtx, taskId: string,
   const issues = validateCancel(input.reason)
   if (issues.length) throw new ValidationError(issues)
   return appendEvent(d, ctx, taskAbout(d, task), { type: 'task_cancelled', taskId, title: task.title, reason: input.reason!.trim() })
+}
+
+// ---------- Staff (hosted mode) ----------
+
+/**
+ * Seal a change to someone's access. Hosted mode only: the server changes the
+ * membership table and appends this record in the same transaction, so the
+ * chain shows who gave or took away access, and when.
+ */
+export async function cmdRecordStaffChange(
+  d: AppData,
+  ctx: CommandCtx,
+  input: { change: StaffChange; member: StaffMemberRef; previousRole?: StaffRole },
+): Promise<{ data: AppData; record: ChainRecord<PlacementEvent> }> {
+  assertCan(ctx.user, 'manage_staff')
+  const { change, member, previousRole } = input
+  return appendEvent(d, ctx, null, {
+    type: 'staff_changed',
+    change,
+    member: { userId: member.userId, name: member.name, role: member.role, team: member.team },
+    ...(previousRole ? { previousRole } : {}),
+  })
 }
 
 export function nextVersion(v: string): string {

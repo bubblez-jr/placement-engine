@@ -989,7 +989,7 @@ export function TaskList({ tasks, showCase = true, empty: emptyText }: { tasks: 
   const [to, setTo] = useState('')
   const [note, setNote] = useState('')
   const [flash, setFlash] = useState<string | null>(null)
-  const choices = taskOwnerChoices()
+  const choices = taskOwnerChoices(data)
   if (tasks.length === 0) return <p className="px-4 py-4 text-sm text-muted sm:px-5">{emptyText}</p>
   const begin = (id: string, mode: 'complete' | 'reassign' | 'cancel') => {
     setOpen({ id, mode })

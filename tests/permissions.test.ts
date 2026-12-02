@@ -25,6 +25,7 @@ const MATRIX: Record<Action, [boolean, boolean, boolean, boolean, boolean, boole
   reset_demo: /*           */ [N, N, N, N, N, N, Y],
   import_household: /*     */ [Y, Y, Y, Y, N, N, Y],
   export_records: /*       */ [Y, Y, Y, Y, Y, Y, Y],
+  manage_staff: /*         */ [N, N, N, N, N, N, Y],
 }
 const ORDER: StaffRole[] = ['ta_officer', 'ooh_officer', 'team_manager', 'head_of_service', 'compliance_officer', 'auditor', 'admin']
 

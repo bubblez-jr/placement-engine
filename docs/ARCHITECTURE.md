@@ -121,6 +121,86 @@ Migration (`store/migrate.ts`) never touches a sealed record; schema-1 records v
 
 A fresh browser, and "Reset demo data", get synthetic history from `store/demo.ts`: the same commands an officer uses, run at backdated times as the synthetic staff member who would have acted, so every permission and rule is checked and every record verifies. Each record carries a "Seeded demo history" note and the placement page labels it.
 
+## Hosted mode (V3 phase B)
+
+The app has two modes, chosen when it is built. **Demo mode** is everything above: browser storage, the demo sign-in, the tamper demo and the reset. **Hosted mode** (`VITE_BACKEND=hosted` with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` at build time) has real sign-in and one shared Postgres database per deployment, with each council's data kept apart. Without that configuration the build is the demo, byte for byte in behaviour: the hosted code sits behind a build-time constant (`__HOSTED__`, set in `vite.config.ts`) and a dynamic import, so the demo bundles do not contain it (a test greps both builds).
+
+```
+supabase/migrations/   SQL Jorge runs once per project (idempotent: safe to run again as a set)
+server/                the hosted API: plain TypeScript over the same engine and commands
+  config.ts              environment variables, checked; anything missing means "not configured" (503), never open
+  auth.ts                session token verification (jose: signature from the project's published keys, expiry, issuer, audience, aal2)
+  db.ts                  the connection pool and asCaller(): one transaction under the caller's identity
+  state.ts               load a council's state into AppData; write back exactly what a command changed
+  routes.ts              THE route table: every operation, the permission it needs, whether it takes the council lock
+  handler.ts             Request → Response: config, token, membership, permission, transaction, errors
+  staff.ts               staff invitations through Supabase Auth's admin API (the only use of the service key)
+api/v1.ts              the Vercel function: wires handler.ts (bundled to api/_lib/hosted.bundle.js by `npm run build:server`)
+src/hosted/            the browser side, loaded only in a hosted build: sign-in, two-step verification, the remote store, staff admin
+scripts/               create a council and its first admin, export and verify backups, the restore drill, the local hosted stack
+tests/db/              the database suite (real Postgres): separation, chain, tokens, permissions, concurrency, staleness
+```
+
+### One writer, same code
+
+The browser never writes to the database and never reads it directly. Every change is a call to `/api/v1?op=<name>`. The function verifies the token, opens one transaction under the caller's identity, takes the council's lock (for writes), loads the council's state into the same `AppData` the demo keeps in the browser, runs the same `cmd*` function from `src/store/commands.ts` with the caller as the actor and the server's clock as `now`, writes back what changed, and commits. The rules are therefore enforced on the server by the code that hundreds of tests already cover; there is no second implementation in SQL.
+
+What "write back what changed" means (`server/state.ts`, `persistChange`): new chain records are inserted (the chain only grows: anything else throws); new searches are inserted; new policy versions are inserted and the active version updated; properties are compared by canonical JSON and inserted, updated or deleted; suppliers and the staff list must be unchanged (a command that changed them would be refused, loudly). The council's `revision` is bumped on every write so clients can tell they are behind.
+
+**Where it stops scaling.** Every command loads the council's whole chain (a decision snapshot is roughly 60–120 KB of JSON, because it freezes every option the officer saw). That is fine for a pilot council (hundreds of records: a few MB per command, tens of milliseconds) but not for years of records. The next step is a projection table of placements and open tasks maintained in the same transaction, and loading only the chain records of live placements; the commands already work from `placementsFrom(chain)`, so the change is in `state.ts`, not the engine.
+
+### Tables, roles and policies
+
+All tables live in the schema `placement`, which is not exposed by Supabase's data API, and every row carries `council_id`.
+
+| Table                          | What                                                                        | The application role may                                 |
+| ------------------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `councils`                     | name, synthetic-data flag, active policy version, inventory label, revision | read its own; update the version, label and revision     |
+| `members`                      | staff: Auth user id, council, name, role, team, email, active               | read its own council; an admin inserts and updates       |
+| `policy_versions`              | each published rule-set: version, hash, exact canonical text                | read; insert (never update or delete: trigger)           |
+| `suppliers`                    | approved suppliers                                                          | read                                                     |
+| `properties`                   | the inventory                                                               | read, insert, update, delete                             |
+| `searches`                     | search results (the household as searched, every candidate)                 | read, insert                                             |
+| `chain_records`                | the sealed records: seq, prev hash, row hash, the exact text hashed         | read, insert (never update, delete or truncate: trigger) |
+| `chain_heads`                  | each council's latest seq and hash; the row the council lock takes          | read (moved only by the insert trigger)                  |
+| `chain_anchors`                | the daily copy of each head                                                 | read (written only by the anchor function)               |
+| `reminder_log`, `travel_usage` | empty, for phase C (reminders sent; TravelTime use per day)                 | read, insert                                             |
+
+Roles: `placement_api` is the login role the function connects as; it is `NOINHERIT` and has no privileges of its own. Each transaction starts with `SET LOCAL ROLE placement_app` (the role that holds the table privileges above) and sets `request.jwt.claims` to the verified token's claims, as Supabase's own data API does. Every table has row-level security on, with one policy for `placement_app`: `council_id = placement.current_council()`. `current_council()` reads the claims and returns the caller's council only if the member exists, is active, and the token is at `aal2` (two-step verification completed). So a query the function forgets to filter returns the caller's council's rows or nothing; a deactivated member, an unknown user or a token without two-step verification sees nothing at all, whatever our code does. `anon`, `authenticated` and `service_role` (Supabase's roles for the data API) have no privileges on the schema at all, so a user's own token cannot reach the tables directly. `placement_anchor` may only execute the anchor function.
+
+### The chain in the database
+
+- `chain_records` stores, for each record, `payload` as **the exact canonical JSON text that was hashed** (a `json`-free `text` column: Postgres never re-serialises it). The row hash is `sha256(seq|prev_hash|payload)`, as in the browser; verification hashes the stored text.
+- A `BEFORE INSERT` trigger (`placement.chain_insert`) locks the council's head row, refuses a record whose `seq` is not head + 1, whose `prev_hash` is not the head's hash, or whose `row_hash` is not the SHA-256 of exactly that text (computed by Postgres), and moves the head. Sequence numbers can therefore neither repeat nor skip, and a record cannot be inserted with a hash that does not match its content, even by a bug in our code.
+- `BEFORE UPDATE`, `BEFORE DELETE` and `BEFORE TRUNCATE` triggers refuse every change, and no application role is granted those privileges. The same holds for `policy_versions` and `chain_anchors`. (The database owner can still drop a trigger; the daily anchor and the backups make that detectable.)
+- Old records (browser exports, the fixtures) verify exactly as before: the canonical text of a parsed record is the text that was hashed.
+
+### Locking: no simultaneous double booking
+
+Every write runs as: `BEGIN` → `SET LOCAL ROLE placement_app` → claims → `SELECT placement.lock_council()` (a `SELECT … FOR UPDATE` on the caller's council's `chain_heads` row) → load → command → write → `COMMIT`. A second command for the same council waits at the lock until the first commits, then loads state that includes the first's records, so the engine's decide-time re-check (`capacityFor` in `cmdDecide`), the extension check (`cmdExtendStay`), the import check (`validateInventoryChange`) and the transfer move-in all see every earlier booking. The transfer move-in's two records are written in the one transaction. Councils do not wait for each other. The insert trigger's head check is a second barrier: even without the lock, two commands built on the same head cannot both append.
+
+### Routes
+
+One function, `api/v1.ts`, with the operation in the query string (`/api/v1?op=decide`). `server/routes.ts` is the single table of operations: method, the permission from `engine/permissions.ts` checked before anything is loaded (the command checks again inside), whether it takes the council lock, and the handler. Phase D's authorisation tests iterate over this table; a route added without a test fails `tests/db/routes.test.ts`.
+
+The demo-only actions (`run_tamper_demo`, `reset_demo`) have no route, so they do not exist in hosted mode.
+
+### Sign-in and token verification
+
+Supabase Auth, email and password, with a TOTP second step required. The browser uses `@supabase/auth-js` for sign-in, enrolment and the challenge, and sends the access token as `Authorization: Bearer` to the API. `server/auth.ts` verifies the token itself with `jose`: the signature against the project's published keys (`<SUPABASE_URL>/auth/v1/.well-known/jwks.json`, asymmetric keys only: ES256 or RS256), the expiry, the issuer (`<SUPABASE_URL>/auth/v1`) and the audience (`authenticated`), and requires `aal: "aal2"`. Council and role come only from `members`; nothing in the token's metadata or the request body decides them. Two-step verification can be switched off only for local development (`AUTH_ALLOW_NO_MFA=1` is ignored when `VERCEL_ENV` is `production` or `preview`, and the member must also be marked `mfa_exempt` by the database owner, because the database refuses `aal1` tokens too).
+
+### Staying in step
+
+The hosted store (`src/hosted/store.tsx`) provides the same `AppApi` as the demo store, so screens do not know the mode. It fetches the council's state from the API on sign-in, on focus, every 15 seconds and after every command (each command's response carries the new state). Each command carries the revision the screen was built on; a refusal when the revision has moved says so and reloads. Policy publishing also checks the version the draft was built on. Searches run on the server.
+
+### Backups
+
+`scripts/backup-export.ts` writes each council's state and chain (with the exact hashed text) to a JSON file; `scripts/backup-verify.ts` verifies a file end to end; `scripts/restore-drill.sh` dumps the database, restores it into an empty one, verifies every chain and compares row counts. A daily scheduled call (`/api/v1?op=anchor`, Vercel cron, authenticated by `CRON_SECRET`) copies every council's head into `chain_anchors`. See [BACKUPS.md](BACKUPS.md).
+
+### Decisions and deviations (phase B)
+
+Kept up to date as the build goes; see the end of this section in the final version.
+
 ## Notes for the hosted backend (phase B)
 
 - Every phase A rule is in a pure engine function and enforced by a `cmd*` command, so a server can run the same commands inside one transaction: `capacityFor` for room counts (search gate, `cmdDecide`, `cmdExtendStay`), `validateInventoryChange` for imports, `validateSearchLinks` and `transferDecisionBlock` for moves.

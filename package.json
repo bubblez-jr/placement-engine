@@ -15,15 +15,20 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run typecheck && npm test && npm run format:check",
-    "walkthrough": "node scripts/walkthrough.mjs"
+    "walkthrough": "node scripts/walkthrough.mjs",
+    "test:db": "node scripts/db-test.mjs"
   },
   "dependencies": {
     "@react-pdf/renderer": "4.9.0",
+    "@supabase/auth-js": "2.120.0",
+    "jose": "6.2.19",
+    "pg": "8.23.1",
     "react": "19.2.9",
     "react-dom": "19.2.9"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.1.18",
+    "@types/pg": "8.23.1",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.7",
     "@vitejs/plugin-react": "5.2.0",

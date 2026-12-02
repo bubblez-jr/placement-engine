@@ -1,7 +1,8 @@
 import type { ChainRecord } from '../audit/chain'
 import { hashRuleset } from '../audit/ruleset'
 import type { ChainPayload } from '../audit/snapshot'
-import type { Property, Ruleset, SearchResult, Supplier } from '../engine/types'
+import type { Property, Ruleset, SearchResult, StaffUser, Supplier } from '../engine/types'
+import { STAFF } from '../data/staff'
 import { seedProperties, SUPPLIERS } from '../data/properties'
 import { defaultRuleset } from '../data/ruleset'
 
@@ -25,6 +26,13 @@ export interface AppData {
   tamperBackup?: { seq: number; snapshot: ChainPayload }
   /** Set when this data was carried over from an earlier schema */
   migratedFrom?: { schema: 1; at: string }
+  /** Hosted mode: the council's active staff, from its membership table. Absent in the demo: the synthetic directory. */
+  staff?: StaffUser[]
+}
+
+/** The people who can be given work: the council's staff in hosted mode, the synthetic directory in the demo. */
+export function staffOf(d: Pick<AppData, 'staff'>): StaffUser[] {
+  return d.staff ?? STAFF
 }
 
 export interface ReviewLog {
