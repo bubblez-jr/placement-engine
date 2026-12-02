@@ -226,6 +226,22 @@ begin
 end
 $$;
 
+-- Row-level security's check runs after BEFORE triggers, so the chain trigger
+-- (which runs as the owner) would otherwise see another council's insert
+-- first. This one runs with the caller's rights and fires first (triggers fire
+-- in name order): the application role may only append to its own council's chain.
+create or replace function placement.chain_scope() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if current_user = 'placement_app' and new.council_id is distinct from placement.current_council() then
+    raise exception 'new row violates row-level security policy for table "chain_records"' using errcode = '42501';
+  end if;
+  return new;
+end
+$$;
+drop trigger if exists chain_a_scope on placement.chain_records;
+create trigger chain_a_scope before insert on placement.chain_records for each row execute function placement.chain_scope();
+
 drop trigger if exists chain_insert on placement.chain_records;
 create trigger chain_insert before insert on placement.chain_records for each row execute function placement.chain_insert();
 
@@ -293,6 +309,7 @@ grant execute on function placement.claims() to placement_app;
 grant execute on function placement.current_council() to placement_app;
 grant execute on function placement.member_role() to placement_app;
 grant execute on function placement.lock_council() to placement_app;
+grant execute on function placement.chain_scope() to placement_app;
 grant execute on function placement.anchor_heads() to placement_anchor;
 
 grant select on placement.councils to placement_app;
