@@ -139,6 +139,10 @@ Statutory clocks set from the start date:
 - The household's 21-day window to request a review.
 - The date availability ends, if that is within the stay.
 
+The six-week deadline is shown counted from the move-in once one is recorded (provisional, from the planned start, until then). If the placement ends before anyone moves in (refused, cancelled, a lapsed hold), the notices, the six-week deadline and the availability deadline are shown as no longer applying, with the reason, and no draft is offered; the review window is left as sealed.
+
+The product drafts the notices for the officer to send ([audit/notices.ts](../src/audit/notices.ts)): one s208 notice to the receiving council, and for s213AA one draft per school (naming only that school's pupils, by age), one for the children's GP practice and one for the health visitor (neither recorded here, so neither named). Where the household has a domestic abuse flag or a safeguarding exclusion zone, the drafts leave the new address out and say how the recipient can ask for it; the officer can include it, per notice, only by a recorded choice with a reason.
+
 ## 9. Who may do what
 
 `src/engine/permissions.ts` holds the rules as a role × action table, tested in full. The store checks them before every change, so a hidden button is never the only safeguard.
