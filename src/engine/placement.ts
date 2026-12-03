@@ -443,7 +443,7 @@ export function validateExtension(p: Placement, input: { newEnd?: string; reason
     if (p.sixWeekRule && d > sharedStayLimitDate(p))
       warning(
         'ext-newEnd',
-        `This takes the family past the six-week limit for shared accommodation on ${formatDate(sharedStayLimitDate(p))}.${
+        `This takes the family past the six-week limit for shared accommodation on ${sixWeekLimitText(sixWeekLimit(p))}.${
           p.moveOnPlan ? ` The move-on plan says they move by ${formatDate(p.moveOnPlan.targetDate)}.` : ''
         }`,
       )
@@ -510,13 +510,45 @@ export function validateDeferral(a: ApprovalView, p: Placement | null, input: { 
 /** Days used of the stay in shared accommodation (nights since the start: 0 on arrival), or null when the six-week rule does not apply. */
 export function sharedStayDay(p: Placement, now: IsoDateTime): { day: number; limit: number; ended: boolean; breached: boolean } | null {
   if (!p.sixWeekRule || ['refused', 'cancelled', 'hold_expired'].includes(p.state)) return null
-  const start = p.checkedInOn ?? p.startDate
+  const start = sixWeekLimit(p).countedFrom
   const end = p.movedOutOn ?? ukDate(now)
   const day = Math.max(0, daysBetween(start, end))
   return { day, limit: p.limitDays, ended: !!p.movedOutOn, breached: day > p.limitDays }
 }
 
-/** The date the stay in shared accommodation reaches the limit. */
+/**
+ * The six-week limit date: the one definition every screen, record view, task
+ * and message uses. Before the household has moved in it is provisional,
+ * counted from the planned start; once a move-in is recorded it is counted
+ * from the actual move-in date. Day 0 is the day of arrival, so the limit
+ * date is the last day within the limit (day 42) and the family is over it
+ * from the next day (day 43). Whether earlier stays should be added is a
+ * question for the solicitor (docs/LEGAL-REVIEW-PACK.md 4.5): not done here.
+ */
+export interface SixWeekLimit {
+  /** The last day within the limit (day `limitDays`) */
+  date: IsoDate
+  /** The date the count runs from */
+  countedFrom: IsoDate
+  /** True until a move-in is recorded: counted from the planned start */
+  provisional: boolean
+}
+
+export function sixWeekLimit(p: Pick<PlacementBase, 'startDate' | 'limitDays'> & { checkedInOn?: IsoDate }): SixWeekLimit {
+  const from = p.checkedInOn ?? p.startDate
+  return { date: addDays(from, p.limitDays), countedFrom: from, provisional: !p.checkedInOn }
+}
+
+/** "14 Dec 2026 (provisional: counted from the planned start, 2 Nov 2026, until the move-in is recorded)" */
+export function sixWeekLimitText(l: SixWeekLimit): string {
+  return `${formatDate(l.date)} (${
+    l.provisional
+      ? `provisional: counted from the planned start, ${formatDate(l.countedFrom)}, until the move-in is recorded`
+      : `counted from the move-in on ${formatDate(l.countedFrom)}`
+  })`
+}
+
+/** The date the stay in shared accommodation reaches the limit (see sixWeekLimit). */
 export function sharedStayLimitDate(p: Placement): IsoDate {
-  return addDays(p.checkedInOn ?? p.startDate, p.limitDays)
+  return sixWeekLimit(p).date
 }

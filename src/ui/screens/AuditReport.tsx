@@ -45,7 +45,7 @@ export function AuditReport({ seq }: { seq: number }) {
   const story = storyOf(data.chain, r)
   const linked = linkedStoryOf(data.chain, r)
   const linkedSeqs = [...new Set(linked.map(e => e.decisionSeq))]
-  const terms = termsRows(r)
+  const terms = termsRows(r, data.chain)
   const eligible = s.candidates.filter(c => c.eligible).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
   const rejected = s.candidates.filter(c => !c.eligible)
   const chosen = s.candidates.find(c => c.propertyId === d.chosenPropertyId)

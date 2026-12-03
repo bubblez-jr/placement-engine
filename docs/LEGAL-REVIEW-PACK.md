@@ -50,7 +50,7 @@ These are the items where we think the product is most likely to be wrong, or wh
 
 | Item     | Why it matters                                                                                                                                  |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **4.4**  | How the six weeks for a family in B&B are counted, and from which date. Three places in the product disagree with the day counter.              |
+| **4.4**  | How the six weeks for a family in B&B are counted, and from which date. Before move-in the limit is provisional, from the planned start.        |
 | **4.5**  | The six-week count restarts with each new placement, so stays in different B&Bs are never added together.                                       |
 | **10.1** | The 21-day review deadline shown to officers is counted from the placement start, not the decision, and may not apply to interim accommodation. |
 | **10.3** | The product produces no letter to the household at all.                                                                                         |
@@ -682,22 +682,18 @@ The words in brackets are "B&B" for a B&B and "shared annex" for **every** other
 
 ### 4.4 When the six weeks start and how days are counted
 
-**What the product does.** The placement page counts "days used": the number of nights since the start, so 0 on the day of arrival. It counts from the recorded **move-in date**, or the **planned start date** until a move-in is recorded. The limit is 42 days. The household is shown as over the limit from day 43. If the household moves out, the count stops at the move-out date.
+**What the product does.** The placement page counts "days used": the number of nights since the start, so 0 on the day of arrival. The limit is 42 days; the household is shown as over the limit from day 43. If the household moves out, the count stops at the move-out date.
 
-But three other places use the **planned start date** even after a different move-in date is recorded:
-
-- the "Move the family out of shared accommodation" deadline in the deadlines table (`clocks.ts:30-37`);
-- the "Six-week limit" date in the sealed record's move-on plan (`records.ts:357`);
-- the latest allowed "Move on by" date when the decision is recorded (`decision.ts:169`).
+One function (`sixWeekLimit` in `placement.ts`) gives the limit date to every place that shows it: the day counter, the "Move the family out of shared accommodation" deadline, the "Six-week limit" line with the move-on plan in the record and the case note, the tasks, and the latest allowed "Move on by" date. Until a move-in is recorded the limit is **provisional**: it is counted from the **planned start date** and labelled as provisional. Once a move-in is recorded it is counted from the **move-in date**, everywhere. The sealed decision keeps the date it was worked out with at the time (from the planned start); the screens and exports show the current one, and say which date it is counted from.
 
 **Worked example (invented dates).** Planned start Monday 2 November 2026; the family actually moves in Wednesday 4 November.
 
-| Where                                        | Date shown as the limit |
-| -------------------------------------------- | ----------------------- |
-| Deadlines table: "Move the family out …"     | 14 Dec 2026             |
-| Move-on plan in the record: "Six-week limit" | 14 Dec 2026             |
-| Day counter: "Limit reached"                 | 16 Dec 2026             |
-| Latest "Move on by" date allowed at decision | 14 Dec 2026             |
+| When                         | Every view shows the limit as                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Before the move-in           | 14 Dec 2026 (provisional: counted from the planned start, 2 Nov 2026, until the move-in is recorded) |
+| Once the move-in is recorded | 16 Dec 2026 (counted from the move-in on 4 Nov 2026)                                                 |
+
+At the decision (before any move-in) the latest allowed "Move on by" date is the provisional one, 14 December, and the screen says so.
 
 With move-in on 2 November, the counter shows "42 of 42 days used in shared accommodation" on 14 December (by then the family has spent 42 nights there: the nights of 2 November to 13 December inclusive) and "Over the limit: 43 days used of 42" from 15 December.
 
@@ -707,7 +703,11 @@ With move-in on 2 November, the counter shows "42 of 42 days used in shared acco
 >
 > Over the limit: ⟨n⟩ days used of 42
 >
-> Limit reached ⟨date⟩
+> Six-week limit ⟨date⟩ (provisional: counted from the planned start, ⟨date⟩, until the move-in is recorded)
+>
+> Six-week limit ⟨date⟩ (counted from the move-in on ⟨date⟩)
+>
+> _(at the decision)_ No later than ⟨date⟩: the six-week limit counted from the planned start. It is provisional until the move-in is recorded, then counted from that date.
 
 **Legal basis cited.** `Homelessness (Suitability of Accommodation) (England) Order 2003: no more than 6 weeks`
 
@@ -715,7 +715,7 @@ With move-in on 2 November, the counter shows "42 of 42 days used in shared acco
 
 - (a) From which date does the six-week period run: the date the accommodation is made available, the date the family actually moves in, or another date?
 - (b) Is "six weeks" 42 nights, and is a family that is still there on the 43rd day (first night after 42) in breach? Or should the count be inclusive of the arrival day, making the breach a day earlier?
-- (c) Which date should all three places above use? (Today they can disagree by the gap between planned start and actual move-in.)
+- (c) Before the household moves in, is it right to show a provisional limit counted from the planned start, and is a move-on date set against that provisional limit at the decision acceptable when the move-in is later?
 
 **Mark:** ☐ Confirmed · ☐ Change needed · ☐ Remove
 
@@ -750,7 +750,7 @@ With move-in on 2 November, the counter shows "42 of 42 days used in shared acco
 >
 > Urgent: 7 days left before the six-week limit (⟨property⟩)
 >
-> Six-week limit reached: head of service to act on the breach (⟨property⟩)
+> Last day of the six-week limit: head of service to act before the family goes over it (⟨property⟩)
 >
 > Over the limit: ⟨n⟩ days used of 42. The dates come from the sealed move-in record, so the breach cannot be lost.
 
@@ -765,7 +765,7 @@ Statements of law shown to the officer:
 **Our questions.**
 
 - (a) Are the two statements of law accurate? They omit the "only where no alternative" condition, and they apply them to all shared accommodation (see 4.2).
-- (b) The task on day 42 says "head of service to act on the breach", but on day 42 the family is not yet over the limit (see 4.4). Should the wording change?
+- (b) The task on day 42 now says "Last day of the six-week limit: head of service to act before the family goes over it", because the product treats day 43 as the first day over the limit (see 4.4). It used to say "act on the breach". Is the new wording right?
 - (c) Is there anything the product should do or say when the limit is reached, beyond tasks for staff: for example prompt the officer to tell the household, or to record the reason for the breach?
 - (d) Is "the breach" an appropriate word for the product to use in a record that may be disclosed?
 
@@ -849,7 +849,7 @@ Shown afterwards: "Move by ⟨date⟩ to ⟨route⟩. Owner: ⟨name⟩."
 **Our questions.**
 
 - (a) Is a plan of this kind something the law requires, good practice, or neither? Is anything missing from it?
-- (b) The latest allowed date uses the planned start, not the move-in date (see 4.4(c)).
+- (b) At the decision the latest allowed date is the provisional limit, counted from the planned start, because no move-in has happened yet; the screen says so (see 4.4(c)).
 
 **Mark:** ☐ Confirmed · ☐ Change needed · ☐ Remove
 

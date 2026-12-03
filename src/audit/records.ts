@@ -3,6 +3,7 @@ import {
   type ConsentRecord,
   type ExportFormat,
   type EventFact,
+  type IsoDate,
   type IsoDateTime,
   type Property,
   type Ruleset,
@@ -11,7 +12,7 @@ import {
 } from '../engine/types'
 import { ROLE_LABEL } from '../engine/permissions'
 import { CONSENT_METHOD_LABEL, CONSENT_STATUS_LABEL, EMERGENCY_REASON_LABEL, MOVE_ON_ROUTE_LABEL, sixWeekRuleApplies } from '../engine/decision'
-import { addDays, addHours, formatDate, formatUkTimeOn } from '../engine/dates'
+import { addDays, addHours, daysBetween, formatDate, formatUkTimeOn } from '../engine/dates'
 import { quoted } from '../engine/text'
 import { bnbLimitDays, EXCEPTION_LABEL, placementPolicyOf } from '../engine/policy'
 import {
@@ -20,7 +21,10 @@ import {
   foldPlacement,
   LIVE,
   OFFER_METHOD_LABEL,
+  sixWeekLimit,
+  sixWeekLimitText,
   STATE_LABEL,
+  type SixWeekLimit,
   type ApprovalView,
   type Placement,
   type PlacementBase,
@@ -99,7 +103,7 @@ export function consentSummary(v: ConsentView): string {
  */
 export function clocksNow(chain: ChainRecord[], rec: DecisionRecord): StatutoryClock[] {
   const { now, updates } = currentConsent(chain, rec)
-  const sealed = rec.snapshot.clocks
+  const sealed = rec.snapshot.clocks.map(c => (c.key === 'bnb-limit' ? limitClockNow(chain, rec, c) : c))
   if (updates.length === 0 || now.kind !== 'record') return sealed
   const status = now.consent.status
   return sealed.map(c => {
@@ -109,6 +113,39 @@ export function clocksNow(chain: ChainRecord[], rec: DecisionRecord): StatutoryC
     if (c.key === 's213aa' && status === 'given') return { ...c, label: "Notify the children's school(s), GP and health visitor" }
     return c
   })
+}
+
+/** The move-in date recorded for a decision's placement, if any. */
+export function moveInOf(chain: ChainRecord[], rec: DecisionRecord): IsoDate | undefined {
+  let on: IsoDate | undefined
+  for (const e of eventsAbout(chain, rec.seq)) {
+    const b = e.snapshot.event
+    if (b.type === 'placement_transition' && b.details.action === 'check_in') on = b.details.checkedInOn
+  }
+  return on
+}
+
+/** The six-week limit of a decision's placement as it stands: provisional from the planned start until a move-in is recorded. */
+export function sixWeekLimitOf(chain: ChainRecord[], rec: DecisionRecord): SixWeekLimit | null {
+  const base = placementBaseOf(rec)
+  if (!base?.sixWeekRule) return null
+  return sixWeekLimit({ startDate: base.startDate, limitDays: base.limitDays, checkedInOn: moveInOf(chain, rec) })
+}
+
+/**
+ * The sealed "move the family out" deadline, read with the one six-week rule:
+ * its sealed date was counted from the planned start; the view counts from the
+ * move-in once there is one, and says which.
+ */
+function limitClockNow(chain: ChainRecord[], rec: DecisionRecord, c: StatutoryClock): StatutoryClock {
+  const base = placementBaseOf(rec)
+  const limitDays = base?.limitDays ?? daysBetween(rec.snapshot.decision.startDate, c.due)
+  const l = sixWeekLimit({ startDate: rec.snapshot.decision.startDate, limitDays, checkedInOn: moveInOf(chain, rec) })
+  return {
+    ...c,
+    due: l.date,
+    label: `${c.label} (${l.provisional ? 'provisional: counted from the planned start until the move-in is recorded' : `counted from the move-in on ${formatDate(l.countedFrom)}`})`,
+  }
 }
 
 /** Short description of any chain record, for the audit log. */
@@ -355,8 +392,12 @@ export function describeEvent(e: PlacementEvent): string {
   return ''
 }
 
-/** The sealed terms of a decision as label/value rows, for the audit pack and the PDF. */
-export function termsRows(r: DecisionRecord): [string, string][] {
+/**
+ * The sealed terms of a decision as label/value rows, for the audit pack and
+ * the PDF. The six-week limit is shown as it stands (from the chain), not as
+ * the decision first worked it out: provisional until the move-in is recorded.
+ */
+export function termsRows(r: DecisionRecord, chain: ChainRecord[]): [string, string][] {
   const s = r.snapshot
   const terms = s.schema === 'placement-decision/2' ? s.terms : undefined
   if (!terms)
@@ -389,8 +430,10 @@ export function termsRows(r: DecisionRecord): [string, string][] {
     if (p.moveOnPlan)
       rows.push([
         'Move-on plan',
-        `Move by ${formatDate(p.moveOnPlan.targetDate)} to ${MOVE_ON_ROUTE_LABEL[p.moveOnPlan.route].toLowerCase()}${p.moveOnPlan.routeNote ? ` (${p.moveOnPlan.routeNote})` : ''}. Owner: ${p.moveOnPlan.owner.name}. Six-week limit: ${formatDate(addDays(s.decision.startDate, p.limitDays))}.`,
+        `Move by ${formatDate(p.moveOnPlan.targetDate)} to ${MOVE_ON_ROUTE_LABEL[p.moveOnPlan.route].toLowerCase()}${p.moveOnPlan.routeNote ? ` (${p.moveOnPlan.routeNote})` : ''}. Owner: ${p.moveOnPlan.owner.name}.`,
       ])
+    const limit = sixWeekLimitOf(chain, r)
+    if (limit) rows.push(['Six-week limit', `${sixWeekLimitText(limit)}. Worked out from the records, not sealed with the decision.`])
   }
   return rows
 }

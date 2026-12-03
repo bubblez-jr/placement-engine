@@ -170,7 +170,10 @@ export function validateSixWeekPlan(input: DecisionInput, ctx: DecisionContext):
   if (!isRealDate(m.targetDate)) error('moveon-targetDate', 'Enter the date the family should move on by.')
   else if (isRealDate(input.startDate) && m.targetDate < input.startDate) error('moveon-targetDate', 'The move-on date cannot be before the placement starts.')
   else if (lastDay && m.targetDate > lastDay)
-    error('moveon-targetDate', `The move-on date must be no later than ${formatDate(lastDay)}, the end of the ${limit / 7}-week limit.`)
+    error(
+      'moveon-targetDate',
+      `The move-on date must be no later than ${formatDate(lastDay)}, the end of the ${limit / 7}-week limit counted from the planned start (provisional: it is counted from the move-in once that is recorded).`,
+    )
   if (!m.route || !(m.route in MOVE_ON_ROUTE_LABEL)) error('moveon-route', 'Choose the route being pursued for the move.')
   else if (m.route === 'other' && (m.routeNote ?? '').trim().length < 5) error('moveon-routeNote', 'Describe the route being pursued.')
   if (!m.ownerUserId || !ctx.owners.some(o => o.id === m.ownerUserId)) error('moveon-owner', 'Choose the named person who owns the move-on plan.')

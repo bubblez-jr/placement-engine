@@ -1,7 +1,7 @@
 import { addDays, addHours, endOfDay, formatDate, formatUkTimeOn, nextWorkingDayAt, ukDate } from './dates'
 import { complianceLabel, requiredCompliance } from './gates'
 import { quoted } from './text'
-import { approvalClears, approvalPending, LIVE, sharedStayDay, type ApprovalView, type Placement } from './placement'
+import { approvalClears, approvalPending, LIVE, sharedStayDay, sixWeekLimit, sixWeekLimitText, type ApprovalView, type Placement } from './placement'
 import { ROLE_LABEL } from './permissions'
 import type {
   ActorRef,
@@ -290,7 +290,7 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
   // The six-week ladder for a family in shared accommodation, from the start of the stay.
   const stay = sharedStayDay(p, now)
   if (stay && live) {
-    const start = p.checkedInOn ?? p.startDate
+    const start = sixWeekLimit(p).countedFrom
     const owner: TaskOwner = p.moveOnPlan ? { kind: 'user', ...p.moveOnPlan.owner } : c.decider
     const basis = `Homelessness (Suitability of Accommodation) (England) Order 2003: no more than ${p.limitDays / 7} weeks`
     const opens = (day: number) => today >= addDays(start, day - pol.bnbReviewEveryDays)
@@ -311,7 +311,7 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
     const steps: [typeof pol.bnbManagerDay, 'bnb_manager' | 'bnb_urgent' | 'bnb_limit', string, TaskOwner, boolean][] = [
       [pol.bnbManagerDay, 'bnb_manager', `Day ${pol.bnbManagerDay} in shared accommodation: manager to review the move-on plan`, role('team_manager'), false],
       [pol.bnbUrgentDay, 'bnb_urgent', `Urgent: ${p.limitDays - pol.bnbUrgentDay} days left before the six-week limit`, role('team_manager'), true],
-      [p.limitDays, 'bnb_limit', 'Six-week limit reached: head of service to act on the breach', role('head_of_service'), true],
+      [p.limitDays, 'bnb_limit', 'Last day of the six-week limit: head of service to act before the family goes over it', role('head_of_service'), true],
     ]
     for (const [day, kind, title, who, urgent] of steps) {
       if (!opens(day)) continue
@@ -323,7 +323,7 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
         detail:
           kind === 'bnb_limit' && stay.breached
             ? `Over the limit: ${stay.day} days used of ${stay.limit}. The dates come from the sealed move-in record, so the breach cannot be lost.`
-            : `${stay.day} of ${stay.limit} days used.`,
+            : `${stay.day} of ${stay.limit} days used. Six-week limit ${sixWeekLimitText(sixWeekLimit(p))}; over the limit from the day after.`,
         basis,
         owner: who,
         due: endOfDay(addDays(start, day)),

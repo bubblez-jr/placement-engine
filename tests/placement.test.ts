@@ -309,7 +309,7 @@ describe('changing the planned end (A.1)', () => {
     const w = validateExtension(b, { ...ok, newEnd: '2026-12-20' }, ctx([], { property: { availableUntil: '2026-12-15' } as Property }))
     expect(w.every(i => i.severity === 'warning')).toBe(true)
     expect(w.map(i => i.message)).toEqual([
-      'This takes the family past the six-week limit for shared accommodation on 14 Dec 2026. The move-on plan says they move by 30 Nov 2026.',
+      'This takes the family past the six-week limit for shared accommodation on 14 Dec 2026 (counted from the move-in on 2 Nov 2026). The move-on plan says they move by 30 Nov 2026.',
       'The provider has said Cedar Court 4 is available only until 15 Dec 2026. Agree the longer stay with them, or arrange the next move.',
     ])
   })

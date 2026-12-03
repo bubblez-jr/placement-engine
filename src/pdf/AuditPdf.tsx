@@ -89,7 +89,7 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
         )}
         {d.outcome === 'override' && <KV k="Recommended instead" v={rec?.label ?? ''} />}
         {d.reasonText ? <KV k={d.outcome === 'no_suitable' ? 'Search steps' : 'Officer’s words'} v={`“${d.reasonText}”`} /> : null}
-        {termsRows(r).map(([k, v]) => (
+        {termsRows(r, chain).map(([k, v]) => (
           <KV key={k} k={k} v={v} />
         ))}
         <KV

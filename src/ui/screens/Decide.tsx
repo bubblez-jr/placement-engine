@@ -288,7 +288,11 @@ export function Decide({ searchId, propertyId }: { searchId: string; propertyId?
               <Field
                 id="moveon-targetDate"
                 label="Move on by"
-                hint={/^\d{4}-\d{2}-\d{2}$/.test(startDate) ? `No later than ${formatDate(addDays(startDate, limit))}.` : undefined}
+                hint={
+                  /^\d{4}-\d{2}-\d{2}$/.test(startDate)
+                    ? `No later than ${formatDate(addDays(startDate, limit))}: the six-week limit counted from the planned start. It is provisional until the move-in is recorded, then counted from that date.`
+                    : undefined
+                }
                 issues={issues}
               >
                 <input

@@ -301,7 +301,7 @@ describe('emergency and B&B placements', () => {
     const late = { ...plan, moveOnPlan: { ...plan.moveOnPlan, targetDate: '2026-12-20', ownerUserId: 'u-aud-1' } }
     const e2 = (await refused(cmdDecide(d, ooh(night), s.id, accept(s.recommendedId!, { startDate: FRI, ...late }), review))) as ValidationError
     expect(e2.issues.map(i => i.message)).toEqual([
-      'The move-on date must be no later than 18 Dec 2026, the end of the 6-week limit.',
+      'The move-on date must be no later than 18 Dec 2026, the end of the 6-week limit counted from the planned start (provisional: it is counted from the move-in once that is recorded).',
       'Choose the named person who owns the move-on plan.',
     ])
   })

@@ -82,7 +82,14 @@ describe('seeded demo history', async () => {
       'Task done',
       'Task done',
     ])
-    expect(termsRows(r).map(([k]) => k)).toEqual(['Exceptions', 'Hold', 'Planned stay at the decision', 'Emergency reason', 'Move-on plan'])
+    expect(termsRows(r, d.chain).map(([k]) => k)).toEqual([
+      'Exceptions',
+      'Hold',
+      'Planned stay at the decision',
+      'Emergency reason',
+      'Move-on plan',
+      'Six-week limit',
+    ])
     expect(statusLine(d.chain, r, NOW)).toBe('Placement: moved in. Planned to end 13 Dec 2026. Exception approved.')
     expect((await renderAuditPdf(r, d.chain, NOW)).size).toBeGreaterThan(5000)
   }, 30_000)

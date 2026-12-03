@@ -22,7 +22,8 @@ import {
   nextActions,
   OFFER_METHOD_LABEL,
   sharedStayDay,
-  sharedStayLimitDate,
+  sixWeekLimit,
+  sixWeekLimitText,
   STATE_LABEL,
   validateApproval,
   validateDeferral,
@@ -284,7 +285,9 @@ export function SharedStayCounter({ p, now }: { p: Placement; now: string }) {
           )}
           {s.ended && <span className="font-normal text-muted"> (moved out {formatDate(p.movedOutOn!)})</span>}
         </span>
-        <span className="text-xs text-muted">Limit reached {formatDate(sharedStayLimitDate(p))}</span>
+        <span className="text-xs text-muted" id="shared-stay-limit">
+          Six-week limit {sixWeekLimitText(sixWeekLimit(p))}
+        </span>
       </div>
       <div className="h-2.5 rounded-full bg-sunken" role="img" aria-label={`${s.day} of ${s.limit} days used`}>
         <div className="h-full rounded-full" style={{ width: `${pct}%`, background: tone }} />

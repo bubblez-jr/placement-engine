@@ -68,7 +68,7 @@ export function caseNoteText(chain: ChainRecord[], r: DecisionRecord, now: strin
     if (rec) lines.push(`Recommended instead: ${rec.label}.`)
   }
   if (d.reasonText) lines.push(`${d.outcome === 'no_suitable' ? 'Search steps' : 'Officer’s words'}: “${d.reasonText}”`)
-  for (const [k, v] of termsRows(r)) lines.push(`${k}: ${v}`)
+  for (const [k, v] of termsRows(r, chain)) lines.push(`${k}: ${v}`)
   if (approval.status !== 'not_required') lines.push(`Manager approval: ${APPROVAL_TEXT[approval.status]}.`)
   if (consentAtDecision(s).kind !== 'not_applicable') lines.push(`Consent to notify school, GP and health visitor: ${consentSummary(consent.now)}.`)
   lines.push(`Policy: ${s.ruleset.name}, version ${s.ruleset.version}.`)

@@ -212,7 +212,7 @@ A decision with an exception is recorded as **awaiting approval** and the proper
 
 ### Families in B&B or shared accommodation
 
-The placement page counts the days used against the six-week limit, from the move-in date (or the planned start until a move-in is recorded). Tasks follow the policy's ladder: a move-on review every week for the plan's owner; on day 28 the team manager; on day 35 urgent, a week left; on day 42 the head of service, and from day 43 the record shows the breach, worked out from the sealed dates.
+The placement page counts the days used against the six-week limit, from the move-in date (or the planned start until a move-in is recorded). One function, `sixWeekLimit()` in `engine/placement.ts`, gives the limit date to the counter, the deadlines table, the move-on plan line in the audit pack, PDF and case note, the tasks and the decision form: before a move-in is recorded it is provisional, counted from the planned start, and labelled so; afterwards it is counted from the move-in, everywhere. The sealed decision keeps the date worked out at the time; screens show the current one. Tasks follow the policy's ladder: a move-on review every week for the plan's owner; on day 28 the team manager; on day 35 urgent, a week left; on day 42, the last day within the limit, the head of service ("act before the family goes over it"), and from day 43 the record shows the breach, worked out from the sealed dates.
 
 ### Tasks
 
