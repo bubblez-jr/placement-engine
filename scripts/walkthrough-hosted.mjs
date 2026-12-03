@@ -31,6 +31,10 @@ const expect = (name, ok) => {
 }
 let overflow = 0
 
+// Diagnostics, written to screenshots/hosted/failure-*.{png,json} if the walkthrough stops.
+const pages = []
+const consoleLog = []
+const t0 = Date.now()
 const stack = await startLocalHosted({ idleMinutes: 5, log: m => console.error(`[stack] ${m}`) })
 const browser = await chromium.launch()
 try {
@@ -42,12 +46,17 @@ try {
   const o1 = await stack.person(A, { email: 'sam@demo-borough.example', password: pw, name: 'Sam Okafor', role: 'ta_officer', team: 'Placements' })
   const o2 = await stack.person(A, { email: 'priya@demo-borough.example', password: pw, name: 'Priya Raman', role: 'ta_officer', team: 'Placements' })
   const adm = await stack.person(A, { email: 'alex@demo-borough.example', password: pw, name: 'Alex Kim', role: 'admin', team: 'Digital' })
+  // A third officer, the one the administrator switches off. Not one of the two who race: either of them may win,
+  // and the winner is used again later, so switching off a racer made the run depend on who won.
+  const o3 = await stack.person(A, { email: 'dana@demo-borough.example', password: pw, name: 'Dana Third', role: 'ta_officer', team: 'Placements' })
   const ob = await stack.person(B, { email: 'jo@second-borough.example', password: pw, name: 'Jo Second', role: 'ta_officer', team: 'Placements' })
 
   async function open(name, options = {}) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options })
     const page = await ctx.newPage()
+    pages.push({ name, page })
     page.on('console', m => {
+      consoleLog.push({ at: Date.now(), page: name, type: m.type(), text: m.text().slice(0, 300) })
       if (m.type() !== 'error') return
       // Refusals the walkthrough provokes on purpose (the lost race, a switched-off officer) are logged by the browser as failed requests.
       if (m.text().startsWith('Failed to load resource') && /\/api\/v1|\/auth\/v1/.test(m.location()?.url ?? ''))
@@ -218,7 +227,7 @@ try {
   await signIn(sa.page, adm, { firstTime: true })
   await sa.page.click('#nav-staff')
   await sa.page.waitForSelector('#staff-table')
-  expect('staffListFromCouncil', (await sa.page.locator('#staff-table tbody tr').count()) === 3)
+  expect('staffListFromCouncil', (await sa.page.locator('#staff-table tbody tr').count()) === 4)
   await sa.page.fill('#invite-email', 'hannah@demo-borough.example')
   await sa.page.fill('#invite-name', 'Hannah Clarke')
   await sa.page.selectOption('#invite-role', 'team_manager')
@@ -229,13 +238,20 @@ try {
   expect('invitedPersonListed', await sa.page.locator('#staff-table .font-semibold', { hasText: 'Hannah Clarke' }).isVisible())
   await shot(sa.page, '05-staff.png')
   // Switch officer 2 off; their next request is refused and they are signed out with the reason.
-  const o2Row = sa.page.locator('#staff-table tr', { hasText: 'Priya Raman' })
-  await o2Row.locator('button:has-text("Switch off access")').click()
+  const s3 = await open('officer 3')
+  await signIn(s3.page, o3, { firstTime: true })
+  const o3Row = sa.page.locator('#staff-table tr', { hasText: 'Dana Third' })
+  await sa.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await o3Row.waitFor()
+  await o3Row.locator('button:has-text("Switch off access")').click()
   await sa.page.waitForSelector('#staff-flash >> text=can no longer sign in')
-  expect('switchedOffShown', await o2Row.locator('text=Switched off').isVisible())
-  await s2.page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await s2.page.waitForSelector('#signin-email', { timeout: 20_000 })
-  expect('switchedOffSignedOutWithReason', await s2.page.locator('[role="status"] >> text=does not give you access').isVisible())
+  expect('switchedOffShown', await o3Row.locator('text=Switched off').isVisible())
+  await s3.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await s3.page.waitForSelector('#signin-email', { timeout: 20_000 })
+  expect('switchedOffSignedOutWithReason', await s3.page.locator('[role="status"] >> text=does not give you access').isVisible())
+  // Both officers who raced are still signed in and working.
+  for (const x of [winner, loser]) await x.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  expect('racersStillSignedIn', (await winner.page.locator('#nav-home').isVisible()) && (await loser.page.locator('#nav-home').isVisible()))
   // The invitation link: choose a password, set up the authenticator, in.
   const inv = await open('invited')
   await inv.page.goto(await stack.auth.inviteLink(stack.base, 'hannah@demo-borough.example'))
@@ -344,11 +360,30 @@ try {
   await idle.ctx.clock.install()
   await idle.page.goto(stack.base)
   await signIn(idle.page, ob)
+  // On a page that is not in the address bar: a search's results.
+  await idle.page.click('text=Single adult on dialysis, working')
+  await idle.page.fill('#caseRef', 'HN-26-2001')
+  await idle.page.click('button:has-text("Find placements")')
+  await idle.page.waitForSelector('text=Placement options')
   await idle.page.clock.fastForward('06:00')
   await idle.page.waitForSelector('#signin-email', { timeout: 10_000 })
-  expect('idleSessionSignedOut', await idle.page.locator('[role="status"] >> text=without activity').isVisible())
+  expect('idleSessionSignedOut', await idle.page.locator('[role="status"] >> text=signed out after 5 minutes without activity').isVisible())
+  await shot(idle.page, '08-signed-out-idle.png')
+  // Signing in again (the second step is a code now) returns to the same results, with nothing saved lost.
+  await idle.page.fill('#signin-email', ob.email)
+  await idle.page.fill('#signin-password', ob.password)
+  await idle.page.click('#signin-submit')
+  await idle.page.waitForSelector('text=Enter your code')
+  await idle.page.fill('#mfa-code', await code(ob.email))
+  await idle.page.click('#mfa-submit')
+  await idle.page.waitForSelector('nav[aria-label="Main"]')
+  expect('idleReturnsToSamePage', await idle.page.locator('text=Placement options').isVisible())
+  expect('idleReturnsToSameSearch', await idle.page.locator('text=HN-26-2001').first().isVisible())
 } catch (e) {
   errors.push(`walkthrough stopped: ${e.stack ?? e}`)
+  const { writeFileSync } = await import('node:fs')
+  for (const { name, page } of pages) await page.screenshot({ path: out(`failure-${name.replace(/\W+/g, '-')}.png`), fullPage: true }).catch(() => undefined)
+  writeFileSync(out('failure.json'), JSON.stringify({ stoppedAfterMs: Date.now() - t0, t0, api: stack.apiLog, console: consoleLog }, null, 1))
 } finally {
   await browser.close()
   await stack.stop()

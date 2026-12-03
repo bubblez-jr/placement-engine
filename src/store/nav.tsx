@@ -34,8 +34,10 @@ interface NavApi {
 
 const Ctx = createContext<NavApi | null>(null)
 
-export function NavProvider({ children }: { children: ReactNode }) {
+/** `initial` and `onChange` are for hosted mode (returning to a page after an automatic sign-out); the demo passes neither. */
+export function NavProvider({ children, initial, onChange }: { children: ReactNode; initial?: Route; onChange?: (r: Route) => void }) {
   const [route, setRoute] = useState<Route>(() => {
+    if (initial) return initial
     try {
       return fromHash()
     } catch {
@@ -50,6 +52,9 @@ export function NavProvider({ children }: { children: ReactNode }) {
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
   }, [])
+  useEffect(() => {
+    onChange?.(route)
+  }, [route, onChange])
   const go = useCallback((r: Route) => {
     setRoute(r)
     try {

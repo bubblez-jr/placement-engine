@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { SessionContext, type SessionApi } from '../auth/session'
 import type { AuthProvider } from '../auth/provider'
 import type { StaffUser } from '../engine/types'
-import { NavProvider } from '../store/nav'
+import { NavProvider, type Route } from '../store/nav'
+import { forgetPage, rememberPage, takePage } from './returnTo'
 import { Shell } from '../Shell'
 import { Icon, Logo } from '../ui/icons'
 import { apiClient, SignedOutError } from './api'
@@ -321,16 +322,31 @@ interface Signed {
 }
 
 /** Signed in with both steps: load who this is and the council's state from the API, then show the app. */
-function SignedIn({ onSignOut }: { onSignOut: (notice?: string) => void }) {
+function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => void }) {
   const api = useMemo(() => apiClient(accessToken), [])
   const [me, setMe] = useState<Signed | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [startAt, setStartAt] = useState<Route | undefined>()
+  const page = useRef<Route | null>(null)
+  const userId = useRef<string | null>(null)
+  const onRoute = useCallback((r: Route) => (page.current = r), [])
+  // Signed out by the system (inactivity, the session ending): remember the page, so signing in again returns to it.
+  const onSignOut = useCallback(
+    (notice?: string) => {
+      if (notice && userId.current && page.current) rememberPage(window.sessionStorage, userId.current, page.current)
+      else forgetPage(window.sessionStorage)
+      endSession(notice)
+    },
+    [endSession],
+  )
   const signedOut = useCallback((e: SignedOutError) => onSignOut(e.message), [onSignOut])
   const load = useCallback(async () => {
     setError(null)
     try {
       const s = await api.call<{ user: StaffUser; email: string; council: HostedState['council']; idleMinutes: number }>('session', { method: 'GET' })
       const st = await api.call<{ state: HostedState }>('state', { method: 'GET' })
+      userId.current = s.user.id
+      setStartAt(takePage(window.sessionStorage, s.user.id))
       setMe({ user: s.user, email: s.email, council: s.council, idleMinutes: s.idleMinutes, state: st.state })
     } catch (e) {
       if (e instanceof SignedOutError) signedOut(e)
@@ -349,7 +365,10 @@ function SignedIn({ onSignOut }: { onSignOut: (notice?: string) => void }) {
     const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'] as const
     for (const ev of events) window.addEventListener(ev, touch, { passive: true })
     const id = window.setInterval(() => {
-      if (Date.now() - last.current > me.idleMinutes * 60_000) onSignOut(`You were signed out after ${me.idleMinutes} minutes without activity.`)
+      if (Date.now() - last.current > me.idleMinutes * 60_000)
+        onSignOut(
+          `You were signed out after ${me.idleMinutes} minutes without activity. Sign in again to go back to the page you were on. Everything you had saved is kept; anything typed but not saved is not.`,
+        )
     }, 20_000)
     return () => {
       for (const ev of events) window.removeEventListener(ev, touch)
@@ -391,7 +410,7 @@ function SignedIn({ onSignOut }: { onSignOut: (notice?: string) => void }) {
   return (
     <SessionContext.Provider value={session}>
       <HostedAppProvider api={api} user={me.user} initial={me.state} onSignedOut={signedOut}>
-        <NavProvider>
+        <NavProvider initial={startAt} onChange={onRoute}>
           <Shell extras={{ staffScreen: () => <StaffAdmin /> }} />
         </NavProvider>
       </HostedAppProvider>

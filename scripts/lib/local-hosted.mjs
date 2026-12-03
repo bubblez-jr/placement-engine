@@ -108,7 +108,14 @@ export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinut
           const headers = new Headers()
           for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v)
           const r = await handle(new Request(url, { method: req.method, headers, body: req.method === 'GET' ? undefined : body }), env)
-          apiLog.push({ op: url.searchParams.get('op'), status: r.status })
+          // Who called (the token's subject, read without checking: diagnostics only) and when.
+          let sub = null
+          try {
+            sub = JSON.parse(Buffer.from((headers.get('authorization') ?? '').split('.')[1] ?? '', 'base64url').toString()).sub ?? null
+          } catch {
+            sub = null
+          }
+          apiLog.push({ at: Date.now(), op: url.searchParams.get('op'), status: r.status, sub })
           res.writeHead(r.status, Object.fromEntries(r.headers))
           return res.end(Buffer.from(await r.arrayBuffer()))
         }
