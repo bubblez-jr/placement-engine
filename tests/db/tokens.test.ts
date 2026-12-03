@@ -29,6 +29,11 @@ describe('token verification', () => {
     ['no token', async () => null, 401, 'no_token'],
     ['not a JWT', async () => 'not-a-token', 401, 'no_token'],
     ['expired', async () => signToken(h.keys, { sub: officer().userId }, { expiresIn: Math.floor(Date.now() / 1000) - 60 }), 401, 'expired'],
+    ['another audience', async () => signToken(h.keys, { sub: officer().userId }, { audience: 'anon' }), 401, 'invalid_token'],
+    ['another issuer', async () => signToken(h.keys, { sub: officer().userId }, { issuer: 'https://evil.example/auth/v1' }), 401, 'invalid_token'],
+    ['no user id', async () => signToken(h.keys, {}), 401, 'invalid_token'],
+    ['a user id that is not a user id', async () => signToken(h.keys, { sub: 'service_role' }), 401, 'invalid_token'],
+    ['the anon or service role, not a signed-in user', async () => signToken(h.keys, { sub: officer().userId, role: 'service_role' }), 401, 'invalid_token'],
     [
       'signed with a different key that claims the same key id',
       async () => {

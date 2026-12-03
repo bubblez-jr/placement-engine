@@ -364,19 +364,26 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
     void load()
   }, [load])
 
-  // Sign out after a period without activity.
+  // Sign out after a period without activity, with a warning two minutes before (WCAG 2.2.1: the officer can stay signed in).
   const last = useRef(Date.now())
+  const [signOutAt, setSignOutAt] = useState<number | null>(null)
   useEffect(() => {
     if (!me) return
-    const touch = () => (last.current = Date.now())
+    const limit = me.idleMinutes * 60_000
+    const touch = () => {
+      last.current = Date.now()
+      setSignOutAt(null)
+    }
     const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'] as const
     for (const ev of events) window.addEventListener(ev, touch, { passive: true })
     const id = window.setInterval(() => {
-      if (Date.now() - last.current > me.idleMinutes * 60_000)
+      const idle = Date.now() - last.current
+      if (idle > limit)
         onSignOut(
           `You were signed out after ${me.idleMinutes} minutes without activity. Sign in again to go back to the page you were on. Everything you had saved is kept; anything typed but not saved is not.`,
         )
-    }, 20_000)
+      else if (idle > limit - IDLE_WARNING_MS) setSignOutAt(last.current + limit)
+    }, 5_000)
     return () => {
       for (const ev of events) window.removeEventListener(ev, touch)
       window.clearInterval(id)
@@ -416,12 +423,32 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
   if (!me || !session) return <div className="p-8 text-muted">Loading your council’s data…</div>
   return (
     <SessionContext.Provider value={session}>
+      {signOutAt !== null && <IdleWarning at={signOutAt} onStay={() => ((last.current = Date.now()), setSignOutAt(null))} />}
       <HostedAppProvider api={api} user={me.user} initial={me.state} onSignedOut={signedOut} emailReminders={me.emailReminders}>
         <NavProvider initial={startAt} onChange={onRoute}>
           <Shell extras={{ staffScreen: () => <StaffAdmin /> }} />
         </NavProvider>
       </HostedAppProvider>
     </SessionContext.Provider>
+  )
+}
+
+const IDLE_WARNING_MS = 2 * 60_000
+
+/** Shown two minutes before the automatic sign-out. Any key, click or scroll also counts as activity and closes it. */
+function IdleWarning({ at, onStay }: { at: number; onStay: () => void }) {
+  const time = new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <div
+      role="alert"
+      id="idle-warning"
+      className="callout border-warn bg-warn-soft fixed inset-x-4 top-4 z-50 mx-auto flex max-w-xl flex-wrap items-center gap-3"
+    >
+      <p className="flex-1 text-sm">You will be signed out at {time} because nothing has happened for a while. Anything typed but not saved would be lost.</p>
+      <button className="btn btn-primary" id="idle-stay" onClick={onStay}>
+        Stay signed in
+      </button>
+    </div>
   )
 }
 
