@@ -104,12 +104,7 @@ async function loadBase(tx: Tx, council: CouncilRow): Promise<Base> {
  * command's own result). Always at least one whole record or search when any
  * is missing, so a single record larger than the budget still gets through.
  */
-export async function pageFor(
-  tx: Tx,
-  council: CouncilRow,
-  cursor: Cursor | null,
-  opts: { budget: number; reserved?: number; revision?: number },
-): Promise<SyncPage> {
+export async function pageFor(tx: Tx, council: CouncilRow, cursor: Cursor | null, opts: { budget: number; reserved?: number }): Promise<SyncPage> {
   const id = council.id
   let from = cursor
   // The cursor must name a record and a search this council has. If not (another council's, an old copy, a forgery), start from nothing.
@@ -133,6 +128,7 @@ export async function pageFor(
   let left = opts.budget - ENVELOPE - (opts.reserved ?? 0) - (sendBase ? jsonBytes(base) : 0)
   // At least one whole item, so a record larger than the budget still gets through: unless the command's own result is
   // already large (an export), when this answer carries the result alone and the browser fetches the rest page by page.
+  // (`items` counts what this answer carries; starting it at 1 turns the guarantee off.)
   let items = (opts.reserved ?? 0) > FORCE_ONE_UP_TO ? 1 : 0
 
   // The chain: lengths first (cheap: Postgres knows a text's length without reading it), then whole records that fit.
@@ -191,7 +187,7 @@ export async function pageFor(
   }
 
   return {
-    revision: opts.revision ?? council.revision,
+    revision: council.revision,
     council: { id: council.id, name: council.name, synthetic: council.synthetic },
     reset,
     base: sendBase ? base : null,

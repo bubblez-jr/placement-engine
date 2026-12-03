@@ -1175,7 +1175,7 @@ async function pageFor(tx, council, cursor, opts) {
     }
   }
   return {
-    revision: opts.revision ?? council.revision,
+    revision: council.revision,
     council: { id: council.id, name: council.name, synthetic: council.synthetic },
     reset,
     base: sendBase ? base : null,

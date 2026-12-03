@@ -448,7 +448,9 @@ function Loading({ progress }: { progress: LoadProgress | null }) {
         ? 'Connecting…'
         : records < of
           ? `${records.toLocaleString('en-GB')} of ${of.toLocaleString('en-GB')} sealed records loaded`
-          : `All ${of.toLocaleString('en-GB')} sealed records loaded. Loading recent searches…`
+          : of === 0
+            ? 'Loading recent searches…'
+            : `All ${of.toLocaleString('en-GB')} sealed records loaded. Loading recent searches…`
   return (
     <Frame
       title="Loading your council’s records"
