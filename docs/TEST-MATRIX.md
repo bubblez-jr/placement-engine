@@ -103,3 +103,14 @@ The last column says what the test found. "Fixed" means it failed against the co
 | K1  | One definition of open, due soon, overdue (including escalated) and escalated, at each boundary                                  | tasks "each boundary, at fixed times"                                                                                                                                            |
 | K2  | The reported case: three escalated tasks count as overdue                                                                        | tasks "regression: escalated tasks are overdue"; walkthrough `escalatedCountedAsOverdue`                                                                                         |
 | K3  | The menu badge, the overview and the Tasks screen agree, and the "Overdue" filter lists what the tile counts                     | walkthrough `taskCountsAgreeAcrossScreens`, `overdueFilterMatchesCount`                                                                                                          |
+
+## Phase D (close-out)
+
+| Id  | Scenario                                                                                                               | Test                                                                                                            |
+| --- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| D1  | A placement refused, cancelled or lapsed before move-in: no change to consent can be recorded, and the screen says why | legal-fixes "9.2: … no draft is offered" (each of the three); walkthrough `endedPlacementOffersNoConsentChange` |
+| D2  | A placement that went ahead (moved in, then out) still takes a change to consent                                       | legal-fixes "a placement that went ahead keeps its drafts"                                                      |
+| D3  | Completing the last task in a list: the confirmation stays and takes focus                                             | walkthrough keyboard section (`keyboardTaskCompleted`, `keyboardFocusNeverLost`)                                |
+| D4  | Hosted: a reminder for a task made since the last refresh shows the task's title at once                               | walkthrough:hosted `reminderShowsTaskTitle`                                                                     |
+
+Security, accessibility and backup tests are listed with what they prove in [SECURITY.md](SECURITY.md), [ACCESSIBILITY.md](ACCESSIBILITY.md) and [BACKUPS.md](BACKUPS.md).

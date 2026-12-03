@@ -228,6 +228,28 @@ See [ARCHITECTURE.md, Decisions and deviations (phase C)](../ARCHITECTURE.md#dec
 - A plain-English reply to Spenser, `docs/specs/v3-reply-to-spenser.md`, in his order: what was wrong with the planned end date and the counter, what is now built and tested, and what still needs a key, an account, a specialist or a council.
 - Final pass over README and the other docs.
 
+### Phase D: what was built (branch `v3-pilot-readiness`)
+
+The summary of what is left is [GO-LIVE-CHECKLIST.md](../GO-LIVE-CHECKLIST.md); the reply is [v3-reply-to-spenser.md](v3-reply-to-spenser.md).
+
+- **D.1.** [SECURITY.md](../SECURITY.md). `tests/db/authz.test.ts`: every route refuses eight ways in with a coverage test; deactivated members; unknown operations; the scheduled jobs' secret; the 17 database functions as each role, search paths pinned. Request limits (`server/limits.ts`, `placement.rate_limits`, `rate_take()`; migration `20261204000100_phase_d_security.sql`; `tests/db/limits.test.ts`). The anchor handed back by `anchor_now()` and sent outside the database (job answer, log, email; `server/anchor.ts`, `npm run anchor:check`). Email set-up faults (`sender_refused`, `rejected_key`) held and retried every run, apart from a bad address. A CSP and security headers (`vercel.json`; both walkthroughs serve them and fail on a violation); no-store, nosniff and a deny-all CSP on every API answer. Input: bodies read with a running limit, spreadsheet formula injection guarded on export and undone on import, files not in UTF-8 refused. Logs: only known route names, a static test over every log call. `npm audit`: production 0.
+- **D.2.** [ACCESSIBILITY.md](../ACCESSIBILITY.md). axe-core at every full-page screenshot of both walkthroughs, fixed to 0 issues; a keyboard-only journey; `tests/contrast.test.ts`; reflow at 320 px and 200% zoom; screen titles; a skip button; focus management on screen changes, saves and task completion; a visible focus ring on every control; the idle warning; pasting the authenticator code.
+- **D.3.** The legal review pack was written in phase C; its 8.3 now covers consent on a placement that did not go ahead.
+- **D.4.** The consent button on a refused, cancelled or lapsed placement (UI, command and API refuse; `tests/legal-fixes.test.ts`; walkthrough). The hosted "Reminders sent to you" list fetches the state once for a task it has not heard of (walkthrough check that fails without the fix). GO-LIVE-CHECKLIST, HOSTED-SETUP section 9 and the new settings, BACKUPS (the anchor outside the database), the reply to Spenser, and this pass over the docs.
+
+### Phase D decisions and deviations
+
+- **The response-size blocker is documented, not fixed.** Measuring for D.1 showed each decision adds about 370 KB to the state the API returns, so a council would pass Vercel's 4.5 MB response limit at about a dozen decisions. The fix (send only what the browser has not seen; drop decided searches' candidate lists; load decisions on demand; then projections) changes the hosted store's contract and deserves its own phase with tests; doing it overnight without review risked the separation and staleness guarantees. It is the first item on the go-live checklist.
+- **Rate limits count in Postgres, not in memory**, so every function instance shares them; a failed-sign-in count stays in memory per instance, because it must cost no database work. Limits fail closed. Buckets are stored as SHA-256 fingerprints, never addresses or user ids.
+- **The anchor's outside copy is email** (to the council's own mailbox and Book-flo's), not write-once storage: it needs no new vendor and puts a copy with the council. `anchor:check` reads the emails or the log. A write-once bucket can be added later.
+- **The test runner's advisories are not fixed here.** Production dependencies have none; `vitest` 3 (development only) has three, fixed only by a major upgrade, which npm itself failed to install during the attempt. A separate change.
+- **axe is evaluated through the browser's debugging protocol** with asset preloading off, so the content security policy is not loosened for testing.
+- **Wide tables become focusable regions only while they overflow** (a small effect on the shell), so a wide screen gets no extra Tab stops.
+- **Text boxes now draw the same focus ring as every other control**, replacing the faint glow; a visible design change.
+- **Server-side inactivity is not enforced by the API**: the browser signs out after the idle time, and the go-live steps set Supabase's JWT expiry to 15 minutes or less and its inactivity timeout where the plan has it (SECURITY.md).
+- **Two tests changed their timing, not their meaning**: they recorded consent on an old record after its hold had lapsed, which is now refused; they record it while the hold stood.
+- **The ops board was not updated** by this phase's session (the vault was not part of this work).
+
 ## What needs Jorge, not code
 
 - A Supabase project (London) and its keys, to switch hosted mode on.
