@@ -83,6 +83,7 @@ npm run council:create -- --name "Example Borough Council" \
 | `RATE_LIMIT_HEAVY_PER_MINUTE`         | Vercel, server only             | optional, default 20: searches, imports, exports, invitations and publishing per person per minute                                                                          |
 | `RATE_LIMIT_FAILED_SIGNIN_PER_MINUTE` | Vercel, server only             | optional, default 30: failed sign-ins per address per minute, per function instance                                                                                         |
 | `DATABASE_OWNER_URL`                  | your machine only, never Vercel | the owner connection, for `council:create` and `backup:export`                                                                                                              |
+| `API_PAGE_BYTES`                      | your machine only, never Vercel | local runs only: a smaller page of the council's state than the 1.5 MB default (at least 20000), so a short history loads in several pages; ignored on Vercel               |
 
 Vercel → Project → Settings → Environment Variables. Only the three `VITE_` values may be visible to the browser; never give a server value a `VITE_` prefix. `.env.example` lists them. Redeploy after setting them.
 

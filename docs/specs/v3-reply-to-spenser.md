@@ -4,7 +4,7 @@ Spenser, thank you again. Below are your eleven points in your order: what was w
 
 The one-page summary of what is left is [GO-LIVE-CHECKLIST.md](../GO-LIVE-CHECKLIST.md).
 
-**One thing to know first.** While testing for point 10 we found a problem of our own that must be fixed before a pilot does real work. In the version with real logins, each placement decision adds about 370 KB to what the server sends each officer's browser, because a decision keeps every option the officer saw. The hosting service caps a reply at 4.5 MB, so after about a dozen decisions a council's officers would no longer be able to sign in or save. We have measured it and written down the fix, but not built it yet. Until it is fixed the logged-in version is fine for a trial of a few cases, not for a pilot.
+**One thing to know first.** While testing for point 10 we found a problem of our own, and it is now fixed. In the version with real logins, the server used to send each officer's browser the council's whole history every time anything changed, and each placement decision added about 370 KB to it, because a decision keeps every option the officer saw. The hosting service caps a reply at 4.5 MB, so after about a dozen decisions officers would no longer have been able to sign in or save. Now the server sends only what the browser has not got yet, in parts of at most about 1.5 MB, and the browser checks each part fits onto what it already holds before showing anything. We tested it with councils of 60 and 300 decisions: signing in takes about two seconds at 300 decisions on our own machine, and no reply came near the limit. Two limits remain, and neither stops a pilot: a council can hold up to 400 properties for now (a larger list would make each decision record too big to send), and the server still reads a council's whole history for every change, which is fine at hundreds of decisions and needs the next piece of work before the low thousands. This has not yet been tried on the live hosting service.
 
 ## 1. Changing the planned end date failed
 
@@ -68,7 +68,7 @@ The one-page summary of what is left is [GO-LIVE-CHECKLIST.md](../GO-LIVE-CHECKL
 
 **Backups, now:** a daily fingerprint of each council's sealed records is emailed to the council's own mailbox as well as kept in the database, so even someone with full control of the database could not quietly rewrite a record without it showing against those emails. A backup file can be checked against them with one command. The restore drill from phase B still passes.
 
-**Still needs, and only people can do these:** an independent penetration test; a check by a screen-reader user (no disabled person has tested the product yet); the hosting backup settings switched on and a first restore of the live system done; and the response-size fix above.
+**Still needs, and only people can do these:** an independent penetration test; a check by a screen-reader user (no disabled person has tested the product yet); and the hosting backup settings switched on and a first restore of the live system done.
 
 ## 11. Legal notices and emergency approvals need specialist validation
 

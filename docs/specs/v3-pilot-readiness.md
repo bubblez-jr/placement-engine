@@ -239,7 +239,7 @@ The summary of what is left is [GO-LIVE-CHECKLIST.md](../GO-LIVE-CHECKLIST.md); 
 
 ### Phase D decisions and deviations
 
-- **The response-size blocker is documented, not fixed.** Measuring for D.1 showed each decision adds about 370 KB to the state the API returns, so a council would pass Vercel's 4.5 MB response limit at about a dozen decisions. The fix (send only what the browser has not seen; drop decided searches' candidate lists; load decisions on demand; then projections) changes the hosted store's contract and deserves its own phase with tests; doing it overnight without review risked the separation and staleness guarantees. It is the first item on the go-live checklist.
+- **The response-size blocker was documented, not fixed, in phase D** (fixed afterwards: see "Response sizes" below). Measuring for D.1 showed each decision adds about 370 KB to the state the API returns, so a council would pass Vercel's 4.5 MB response limit at about a dozen decisions. The fix (send only what the browser has not seen; drop decided searches' candidate lists; load decisions on demand; then projections) changes the hosted store's contract and deserves its own phase with tests; doing it overnight without review risked the separation and staleness guarantees. It is the first item on the go-live checklist.
 - **Rate limits count in Postgres, not in memory**, so every function instance shares them; a failed-sign-in count stays in memory per instance, because it must cost no database work. Limits fail closed. Buckets are stored as SHA-256 fingerprints, never addresses or user ids.
 - **The anchor's outside copy is email** (to the council's own mailbox and Book-flo's), not write-once storage: it needs no new vendor and puts a copy with the council. `anchor:check` reads the emails or the log. A write-once bucket can be added later.
 - **The test runner's advisories are not fixed here.** Production dependencies have none; `vitest` 3 (development only) has three, fixed only by a major upgrade, which npm itself failed to install during the attempt. A separate change.
@@ -249,6 +249,41 @@ The summary of what is left is [GO-LIVE-CHECKLIST.md](../GO-LIVE-CHECKLIST.md); 
 - **Server-side inactivity is not enforced by the API**: the browser signs out after the idle time, and the go-live steps set Supabase's JWT expiry to 15 minutes or less and its inactivity timeout where the plan has it (SECURITY.md).
 - **Two tests changed their timing, not their meaning**: they recorded consent on an old record after its hold had lapsed, which is now refused; they record it while the hold stood.
 - **The ops board was not updated** by this phase's session (the vault was not part of this work).
+
+### Response sizes: the phase D blocker, fixed
+
+**Rule:** no API answer grows with the size of a council's history. Every answer carries at most one page of about 1.5 MB of JSON (before compression), plus at most one whole item when that item alone is larger.
+
+**Built:** `src/hosted/sync.ts` (the protocol, shared: the cursor, `mergePage`, `catchUp`), `server/sync.ts` (`pageFor`: one page of what the browser lacks, read straight from the tables; `parseCursor`; the inventory cap), `server/handler.ts` (`state` and every write answer with a page), `src/hosted/store.tsx` (one exchange at a time; refresh and commands follow pages; the copy on screen replaced only when complete; 429 waited out), `src/hosted/HostedApp.tsx` (the loading state), migration `20261205000100_search_order.sql` (a per-council `ord` on searches, set by an insert trigger). The protocol is in ARCHITECTURE.md ("Staying in step", "Paging").
+
+**Tests:** `tests/db/sync.test.ts` (a council with 60 decisions: every answer of a sign-in, a refresh and each kind of command under the budget, and every browser copy merged from deltas equal to the server's own state and verifying; a record larger than the page; a hash mismatch; gaps, out-of-order and unlinked pages refused; another officer's write between two pages; forged and absurd cursors; another council's cursor; the request limit; the inventory cap; a large export answered alone), `tests/hosted-sync.test.ts` (merge and catch-up, restart, waiting out 429), `tests/db/separation.test.ts` (council B's cursor sent by A's members, on `state` and on a command), `walkthrough:hosted` at a 250 KB page budget (every sign-in and command in it pages; three sign-ins show the loading state, light, dark and phone, and check the paged copy has every record and verifies), and `tests/db/measure.test.ts` (opt-in: `MEASURE_SYNC=1 NODE_OPTIONS=--expose-gc npm run test:db -- tests/db/measure.test.ts`).
+
+**Measured on the local database (PostgreSQL 16), not on Vercel:**
+
+| Decisions | Sign-in load                  | Largest answer | One command (search / decide / confirm availability) | Refresh after 3 commands | Server: `loadCouncil` per command           |
+| --------- | ----------------------------- | -------------- | ---------------------------------------------------- | ------------------------ | ------------------------------------------- |
+| 60        | 14 pages, 19 MB, 0.5 to 1.2 s | 1.46 MB        | 0.18 to 0.33 s / 0.18 to 0.27 s / 0.16 to 0.27 s     | 17 to 34 ms, 0.4 MB      | 0.3 s, 19 MB of JSON, 68 MB of heap         |
+| 300       | 48 pages, 68 MB, 1.6 to 1.9 s | 1.50 MB        | 0.45 to 0.60 s / 0.48 to 0.58 s / 0.54 to 0.72 s     | 17 to 29 ms, 0.4 MB      | 0.5 to 1.0 s, 68 MB of JSON, 237 MB of heap |
+
+(Ranges are two runs; the heap figure was taken after a forced collection.)
+
+**Decisions and deviations:**
+
+- **Searches get a per-council order, not a global sequence and not `created_at`.** A global number sent to the browser would tell one council how many searches the others ran; `created_at` comes from each function instance's clock, which need not agree. The order is set by an insert trigger from the council's own rows; searches are only inserted under the council lock, so it is the commit order. A new migration; none was edited.
+- **A cursor that does not match is answered with a fresh start (`reset`) in the same answer**, not an error the browser must act on: one round trip less, and another council's cursor gets exactly the answer no cursor gets (tested equal).
+- **The small parts are sent only when their fingerprint changes**, the fingerprint the server sent last time, not a cursor of their own. They are bounded by the inventory, the staff and the policy versions (about 35 KB on the synthetic council; about 0.5 MB at 400 properties and a few dozen policy versions).
+- **The browser holds the 40 most recent searches, as the server's own state does**, not every search ever; a page carries searches only once the chain is complete.
+- **Decided searches keep their candidate lists.** The Results, Compare and Property screens of a decided search still read `candidates` (with "Decision recorded as #N"), and the decision record's frozen options are in a different shape, so trimming would change what those screens show. Searches are capped at 40 and paged, so they no longer grow with history. Left as is, as the brief allowed when in doubt.
+- **New refusal in hosted mode: at most 400 properties per council.** Each search and decision record keeps every option (measured 6.6 KB and 7.8 KB per property) and is sent whole; at about 520 properties one decision record would pass 4 MB and could not be sent at all. The import preview, the import and `council:load` refuse an inventory over 400 before anything is saved, in plain words. The demo is unchanged.
+- **A command whose own result is large (over 64 KB: an export's content) is answered with the result alone**; the records the browser lacks follow by `state`. Otherwise a 3 MB decision export plus a 3 MB record could share one answer.
+- **Exports are not paged**: their fingerprint is sealed before they are handed over; ceilings are recorded (ARCHITECTURE "Sizes, route by route").
+- **Rate limits: `state` stays an ordinary route** (120 a minute per member), not an "expensive" one (20 a minute would make a first sign-in at 300 decisions take over two minutes). Pages count like any request; a 429 is waited out with Retry-After and the loading state says so. At 300 decisions a sign-in takes 48 requests.
+- **The page budget can be lowered only off Vercel** (`API_PAGE_BYTES`, 20 KB to 1.5 MB; ignored when `VERCEL_ENV` is production or preview), so tests and the walkthrough page without weakening production.
+- **The 60-decision council is built by a seeding helper** (`tests/db/history.ts`): the real `cmdSearch` and `cmdDecide` as the member, in memory, written through `persistChange` under the council lock in batches of ten. Every record is a real decision of realistic size and the chain verifies; through the API each command reloads the whole chain, so 300 decisions would have meant loading it 600 times.
+- **The database test harness follows pages as the browser does** by default (`raw: true` for the answer as sent), so every database test now goes through the merge.
+- **If a command succeeds but the browser cannot load its answer** (the connection drops mid-way), the officer is told the change was saved and to reload, not that it failed.
+- **Not done here:** the projection table (the next fix for the server's per-command load), sending a single record in parts, compression. Vercel's real limit, and whether it applies before or after compression, could not be checked from here.
+- **The ops board was not updated** by this session (the vault was not part of this work).
 
 ## What needs Jorge, not code
 
