@@ -190,6 +190,13 @@ try {
   await loser.page.waitForSelector('#placement')
   expect('loserPlacedElsewhere', true)
 
+  // --- C.1: the Tasks screen says how reminders reach people. Email is not switched on yet on this stack. ---
+  await loser.page.click('#nav-tasks')
+  await loser.page.waitForSelector('#reminders-mode')
+  expect('tasksSayEmailNotSwitchedOn', (await loser.page.textContent('#reminders-mode')).includes('Email reminders are not switched on'))
+  expect('tasksListReminders', await loser.page.locator('#reminders-sent').isVisible())
+  await shot(loser.page, '09-tasks-email-off.png')
+
   // --- Each sees the other's changes without reloading (refresh on focus, on a timer, after every command) ---
   await winner.page.click('#nav-audit')
   await winner.page.evaluate(() => window.dispatchEvent(new Event('focus')))
@@ -252,6 +259,8 @@ try {
   // Both officers who raced are still signed in and working.
   for (const x of [winner, loser]) await x.page.evaluate(() => window.dispatchEvent(new Event('focus')))
   expect('racersStillSignedIn', (await winner.page.locator('#nav-home').isVisible()) && (await loser.page.locator('#nav-home').isVisible()))
+  // Email is switched on now (a key and a sending address on the server; Resend is a stand-in on this machine).
+  stack.setEmail(true)
   // The invitation link: choose a password, set up the authenticator, in.
   const inv = await open('invited')
   await inv.page.goto(await stack.auth.inviteLink(stack.base, 'hannah@demo-borough.example'))
@@ -270,6 +279,81 @@ try {
   await inv.page.waitForSelector('nav[aria-label="Main"]')
   expect('invitedPersonSignedInWithRole', await inv.page.locator('[aria-label="Signed in"]:visible >> text=Team manager').first().isVisible())
   expect('managerSeesApprovals', await inv.page.locator('#nav-approvals').isVisible())
+
+  // --- C.1: a task falls due and its reminder reaches the person, by email (the stand-in) and on their Tasks screen ---
+  // An officer chooses another option than the one recommended (an exception), then "placed out of hours, approval to follow":
+  // an urgent approval for the team managers, emailed straight after the command.
+  const so = await open('officer urgent')
+  await signIn(so.page, o1)
+  await so.page.click('#nav-home')
+  await so.page.click('text=Single adult on dialysis, working')
+  await so.page.fill('#caseRef', 'HN-26-1101')
+  await so.page.click('button:has-text("Find placements")')
+  await so.page.waitForSelector('text=Placement options')
+  await so.page.click('text=Review and record decision')
+  await so.page.waitForSelector('text=Record the placement decision')
+  await so.page.locator('input[name="choice"]:not(:checked)').first().check()
+  await so.page.selectOption('#reason', 'household_preference')
+  await so.page.fill('#reasonText', 'The household asked for this one; it is near the dialysis unit.')
+  await so.page.check('#confirm')
+  await so.page.click('button:has-text("Record decision")')
+  await so.page.waitForSelector('#placement')
+  const emailsBefore = stack.emails.length
+  await so.page.click('#out-of-hours')
+  await so.page.fill('#ooh-reason', 'Dialysis tomorrow at 07:00 and nowhere to sleep; no manager answered.')
+  await so.page.click('#ooh-form button[type="submit"]')
+  await so.page.waitForSelector('#ooh-banner')
+  const urgentMail = stack.emails.slice(emailsBefore).find(m => m.to.includes('hannah@demo-borough.example'))
+  expect('urgentReminderEmailedAtOnce', !!urgentMail && urgentMail.subject === 'Placement Engine: 1 task needs you, 1 urgent')
+  expect(
+    'reminderEmailHoldsNoHouseholdDetail',
+    !!urgentMail && urgentMail.text.includes('case HN-26-1101') && !/dialysis|Adult 1|Atlas|Lodge|Road|Street/i.test(`${urgentMail.subject}${urgentMail.text}`),
+  )
+  expect('reminderEmailLinksBack', !!urgentMail && urgentMail.text.includes(`${stack.base}/#tasks`))
+  // The scheduled run (as Vercel cron) sends nothing twice.
+  const run = await stack.runReminders()
+  expect('scheduledRunSendsNothingTwice', run.ok && stack.emails.filter(m => m.to.join(',').includes('hannah@') && m.text.includes('HN-26-1101')).length === 1)
+  await inv.page.click('#nav-tasks')
+  await inv.page.waitForSelector('#reminders-mode')
+  expect('tasksSayEmailOn', (await inv.page.textContent('#reminders-mode')).includes('Task owners are also emailed'))
+  await inv.page.waitForSelector('#reminders-sent li[data-reminder^="approval:"]', { timeout: 20_000 })
+  expect('reminderInPersonsSentView', (await inv.page.textContent('#reminders-sent li[data-reminder^="approval:"]')).includes('emailed'))
+  await inv.page.locator('#reminders-sent').scrollIntoViewIfNeeded()
+  await shot(inv.page, '10-tasks-reminders-sent.png')
+
+  // --- C.3: an import previewed and applied by one person, seen by another officer at once ---
+  await sa.page.click('#nav-properties')
+  await sa.page.click('button:has-text("Fill with an example")')
+  const csv = await sa.page.inputValue('#csv')
+  const lines = csv.split('\n')
+  const cells = lines[1].split(',')
+  const renamed = `${cells[2]} (refurbished)`
+  cells[2] = renamed
+  lines[1] = cells.join(',')
+  await sa.page.fill('#csv', lines.join('\n'))
+  await sa.page.click('#import-preview')
+  await sa.page.waitForSelector('#property-preview')
+  // The renamed property is listed as changed, with the field. (The demo's seeded properties carry certificate issue
+  // dates the CSV format does not, so a round trip also shows their compliance as changed: the preview says so.)
+  const pv = await sa.page.textContent('#property-preview')
+  expect(
+    'importPreviewShowsChange',
+    pv.includes('Nothing has changed yet') && new RegExp(`${renamed.replace(/[()]/g, '\\$&')} \\(P\\d+\\): [^A-Z]*label`).test(pv),
+  )
+  await sa.page.locator('#property-preview').scrollIntoViewIfNeeded()
+  await shot(sa.page, '11-import-preview.png')
+  await sa.page.setViewportSize({ width: 390, height: 844 })
+  await measure(sa.page)
+  await shot(sa.page, '11-import-preview-phone.png')
+  await sa.page.setViewportSize({ width: 1280, height: 900 })
+  await sa.page.click('#property-apply')
+  await sa.page.waitForSelector('#import-result >> text=Imported')
+  await winner.page.click('#nav-properties')
+  await winner.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await winner.page.waitForSelector(`text=${renamed}`, { timeout: 20_000 })
+  expect('importSeenByAnotherOfficer', await winner.page.locator(`text=${renamed}`).first().isVisible())
+  await winner.page.click('#nav-audit')
+  expect('importSealedInAuditLog', await winner.page.locator('td:has-text("Property list imported")').first().isVisible())
 
   // --- A second council sees nothing of the first ---
   const sb = await open('council B')

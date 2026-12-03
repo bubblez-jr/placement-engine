@@ -94,6 +94,18 @@ export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinut
       SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
       HOSTED_IDLE_MINUTES: String(idleMinutes),
       CRON_SECRET: 'local-cron-secret',
+      APP_URL: base,
+    }
+    // Email: off until switched on (setEmail). When on, Resend is a stand-in on this machine that keeps every message.
+    const emails = []
+    const setEmail = on => {
+      if (on)
+        Object.assign(env, {
+          RESEND_API_KEY: 're_local_test_key',
+          REMINDER_EMAIL_FROM: 'Placement Engine <reminders@local.test>',
+          RESEND_API_URL: `${base}/resend/emails`,
+        })
+      else for (const k of ['RESEND_API_KEY', 'REMINDER_EMAIL_FROM', 'RESEND_API_URL']) delete env[k]
     }
     const dist = resolve(outDir)
     const apiLog = []
@@ -104,6 +116,17 @@ export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinut
       const url = new URL(req.url, base)
       try {
         if (url.pathname.startsWith('/auth/v1/')) return await auth.handle(req, res, url, body)
+        if (url.pathname === '/resend/emails' && req.method === 'POST') {
+          // The Resend stand-in: checks the key and the shape, keeps the message, answers as Resend does.
+          if (req.headers.authorization !== 'Bearer re_local_test_key') {
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ name: 'validation_error', message: 'API key is invalid' }))
+          }
+          const m = JSON.parse(body)
+          emails.push({ ...m, idempotencyKey: req.headers['idempotency-key'] ?? null, at: Date.now() })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ id: `local-${emails.length}` }))
+        }
         if (url.pathname === '/api/v1') {
           const headers = new Headers()
           for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v)
@@ -138,6 +161,14 @@ export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinut
       auth,
       owner,
       apiLog,
+      /** Every email the Resend stand-in received */
+      emails,
+      setEmail,
+      /** Run the scheduled reminder job, as Vercel cron would */
+      async runReminders() {
+        const r = await handle(new Request(`${base}/api/v1?op=reminders`, { headers: { authorization: 'Bearer local-cron-secret' } }), env)
+        return r.json()
+      },
       /** A council with the synthetic inventory. */
       async council(name) {
         const c = await owner.connect()
