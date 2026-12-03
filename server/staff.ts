@@ -27,11 +27,18 @@ export function supabaseStaffAdmin(opts: { supabaseUrl: string; serviceRoleKey: 
     async invite(email) {
       if (!opts.serviceRoleKey) throw new StaffAdminError('Invitations are not switched on: the server has no SUPABASE_SERVICE_ROLE_KEY.')
       const f = opts.fetch ?? globalThis.fetch
-      const res = await f(`${opts.supabaseUrl}/auth/v1/invite`, {
-        method: 'POST',
-        headers: { apikey: opts.serviceRoleKey, Authorization: `Bearer ${opts.serviceRoleKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, ...(opts.redirectTo ? { redirect_to: opts.redirectTo } : {}) }),
-      })
+      // The council's lock is held while this runs: never wait long.
+      let res: Response
+      try {
+        res = await f(`${opts.supabaseUrl}/auth/v1/invite`, {
+          signal: AbortSignal.timeout(8_000),
+          method: 'POST',
+          headers: { apikey: opts.serviceRoleKey, Authorization: `Bearer ${opts.serviceRoleKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, ...(opts.redirectTo ? { redirect_to: opts.redirectTo } : {}) }),
+        })
+      } catch {
+        throw new StaffAdminError('The sign-in service did not answer in time. Nothing was saved: try again.')
+      }
       let body: unknown = null
       try {
         body = await res.json()

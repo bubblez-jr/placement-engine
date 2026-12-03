@@ -250,7 +250,14 @@ function EnrolForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
         </ol>
         {factor ? (
           <div className="grid justify-items-start gap-2">
-            <img src={factor.qr} alt="QR code to add Placement Engine to your authenticator app" width={180} height={180} className="rounded-md bg-white p-2" />
+            <img
+              src={factor.qr}
+              alt="QR code to add Placement Engine to your authenticator app"
+              width={180}
+              height={180}
+              className="rounded-md p-2"
+              style={{ background: 'var(--qr-bg)' }}
+            />
             <div className="text-sm">
               Key: <span className="hash break-all select-all">{factor.secret}</span>
             </div>

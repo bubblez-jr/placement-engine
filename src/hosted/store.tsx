@@ -188,7 +188,13 @@ export function HostedAppProvider({
       },
       // Checked twice: the server hashes the stored text of every record; this browser re-hashes what it received.
       async verify(): Promise<ChainCheck> {
-        const server = await api.call<{ ok: true; result: ChainCheck }>('verify', { method: 'GET', permission: 'view_audit_log' })
+        let server: { ok: true; result: ChainCheck }
+        try {
+          server = await api.call<{ ok: true; result: ChainCheck }>('verify', { method: 'GET', permission: 'view_audit_log' })
+        } catch (e) {
+          if (e instanceof SignedOutError) onSignedOut(e)
+          throw e
+        }
         if (!server.result.ok) return server.result
         return verifyChain(stateRef.current.data.chain)
       },
@@ -196,7 +202,7 @@ export function HostedAppProvider({
       undoTamper: notHere,
       resetDemo: async () => notHere(),
     }
-  }, [data, derived, now, send, api, user])
+  }, [data, derived, now, send, api, user, onSignedOut])
 
   const hosted = useMemo(() => ({ send: send as Send, api }), [send, api])
   return (

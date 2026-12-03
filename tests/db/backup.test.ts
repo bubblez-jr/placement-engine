@@ -31,13 +31,14 @@ describe('backups', () => {
   it('exports every council with its chain, and the export verifies with no database', async () => {
     expect(ours(backup).chain).toHaveLength(2)
     expect(ours(backup).anchors.length).toBeGreaterThan(0)
-    const v = await verifyBackup(backup)
+    // Only this file's council: other suites share the database, and one tampers with its own council on purpose.
+    const v = await verifyBackup({ ...backup, councils: [ours(backup)] })
     expect(v.ok, JSON.stringify(v.councils.filter(c => !c.ok))).toBe(true)
   })
 
   it('a changed record, a missing record, a moved anchor or an edited policy is caught', async () => {
     const edit = (f: (c: ReturnType<typeof ours>) => void) => {
-      const b = structuredClone(backup)
+      const b = structuredClone({ ...backup, councils: [ours(backup)] })
       f(ours(b))
       return verifyBackup(b)
     }

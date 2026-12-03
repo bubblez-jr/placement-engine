@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import type { JWTVerifyGetKey } from 'jose'
 import { ukDate } from '../src/engine/dates'
 import { assertCan } from '../src/engine/permissions'
@@ -54,6 +55,13 @@ export function liveDeps(env: Env): Deps | { missing: string[] } {
   return deps
 }
 
+/** Compare a presented secret without leaking how much of it matched. */
+function sameText(a: string, b: string): boolean {
+  const x = Buffer.from(a)
+  const y = Buffer.from(b)
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+
 const HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: HEADERS })
 
@@ -101,7 +109,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
   // The daily anchor: Vercel cron, authenticated by its own secret, not a member's token.
   if (op === 'anchor') {
     const secret = deps.config.cronSecret
-    if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`)
+    if (!secret || !sameText(req.headers.get('authorization') ?? '', `Bearer ${secret}`))
       return done(401, { ok: false, code: 'invalid_token', message: 'Not allowed.' } satisfies ErrorBody, 'invalid_token')
     try {
       const n = await asAnchor(deps.db)
@@ -120,10 +128,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
   let revisionSeen: number | null = null
   let basis: number | null = null
   try {
-    const body = route.method === 'POST' ? await readBody(req) : {}
-    basis = Number.isInteger(body.basis) ? (body.basis as number) : null
-    const input = route.method === 'POST' ? ((body.input && typeof body.input === 'object' ? body.input : {}) as Record<string, unknown>) : {}
-
+    // Who is asking, before anything else is read.
     const verified = await verifyAccessToken(bearer(req), {
       keys: deps.keys,
       issuer: deps.config.issuer,
@@ -131,6 +136,10 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       currentDate: deps.now(),
     })
     if (verified.aal !== 'aal2' && !deps.config.allowNoMfa) throw new AuthError('mfa_required', 'Finish signing in with your authenticator app code.')
+
+    const body = route.method === 'POST' ? await readBody(req) : {}
+    basis = Number.isInteger(body.basis) ? (body.basis as number) : null
+    const input = route.method === 'POST' ? ((body.input && typeof body.input === 'object' ? body.input : {}) as Record<string, unknown>) : {}
 
     const out = await asCaller(deps.db, { claims: verified.claims, write: route.write }, async tx => {
       // Council and role come from the membership table, as row-level security lets the caller see it.

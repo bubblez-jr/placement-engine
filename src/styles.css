@@ -7,6 +7,8 @@
 :root {
   --bg: #f4f6f5;
   --surface: #ffffff;
+  /* A QR code must stay dark on light to scan, in either theme */
+  --qr-bg: #ffffff;
   --sunken: #eef2f1;
   --hover: #f3f6f5;
   --ink: #0f1f24;
