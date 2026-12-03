@@ -129,7 +129,7 @@ export function validateConsent(input: ConsentInput | null | undefined, h: House
   const error = (path: string, message: string) => issues.push({ path, message, severity: 'error' })
   const status = input?.status
   if (status !== 'given' && status !== 'refused' && status !== 'not_asked') {
-    error('consent-status', 'Record whether a parent consents to the council telling the children’s school, GP and health visitor.')
+    error('consent-status', 'Record whether an adult in the household consents to the council telling the children’s school, GP and health visitor.')
     return issues
   }
   if (status === 'not_asked') {

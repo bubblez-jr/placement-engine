@@ -278,7 +278,7 @@ function caseTasks(c: CaseFacts, now: IsoDateTime): Draft[] {
       ...at,
       id: `consent:${c.seq}`,
       kind: 'consent',
-      title: 'Ask a parent for consent to notify the school, GP and health visitor',
+      title: 'Ask an adult in the household for consent to notify the school, GP and health visitor',
       basis: 'Council practice: ask within 7 days so the s213AA notice can still go within 14 days',
       owner: c.decider,
       due: endOfDay(addDays(p.startDate, 7)),

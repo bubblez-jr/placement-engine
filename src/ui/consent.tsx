@@ -6,8 +6,8 @@ import type { ConsentView } from '../audit/records'
 import { Field, FieldError, fieldA11y } from './bits'
 
 const STATUS_HELP: Record<ConsentStatus, string> = {
-  given: 'A parent agreed. The notice is drafted for you to send.',
-  refused: 'A parent said no. No notice is drafted, and the record says so.',
+  given: 'The adult you name below agreed. The notifications are drafted for you to send.',
+  refused: 'The adult you name below said no. No notification is drafted, and the record says so.',
   not_asked: `You could not ask yet. Say why: you get a task to ask within ${CONSENT_FOLLOW_UP_DAYS} days.`,
 }
 
@@ -30,7 +30,7 @@ export function ConsentFields({
   return (
     <div className="grid gap-4">
       <fieldset className="grid gap-2" aria-describedby={statusInvalid ? 'consent-status-error' : undefined}>
-        <legend className="mb-1 text-[0.8rem] font-semibold text-muted">What did the parent say?</legend>
+        <legend className="mb-1 text-[0.8rem] font-semibold text-muted">What did the household say?</legend>
         {(['given', 'refused', 'not_asked'] as const).map((st, i) => (
           <label
             key={st}
@@ -66,10 +66,15 @@ export function ConsentFields({
               <option value="">Choose…</option>
               {adults.map(a => (
                 <option key={a.id} value={a.label}>
-                  {a.label}
+                  {a.label}, aged {a.age}
                 </option>
               ))}
             </select>
+            {value.givenBy && (
+              <span className="text-sm text-muted" id="consent-givenBy-named">
+                The record and the notifications will say consent was {value.status === 'given' ? 'given' : 'refused'} by {value.givenBy}.
+              </span>
+            )}
           </Field>
           <fieldset className="grid gap-1.5" aria-describedby={methodInvalid ? 'consent-method-error' : undefined}>
             <legend className="mb-1 text-[0.8rem] font-semibold text-muted">How you asked</legend>
@@ -100,7 +105,7 @@ export function ConsentFields({
             className="input min-h-16"
             value={value.reason ?? ''}
             onChange={e => set({ reason: e.target.value })}
-            placeholder="For example: placed at 02:00 and the parent was asleep; will ask at the morning visit."
+            placeholder="For example: placed at 02:00 and the adults were asleep; will ask at the morning visit."
           />
         </Field>
       )}

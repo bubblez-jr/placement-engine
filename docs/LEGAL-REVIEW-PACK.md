@@ -1108,27 +1108,31 @@ The product treats the notification to a child's school, GP and health visitor (
 
 > Consent to tell the children’s school, GP and health visitor
 >
-> Ask a parent. Record what they said, or why you have not asked yet. Nothing is filled in for you.
+> Ask an adult in the household. Record who answered and what they said, or why you have not asked yet. Nothing is filled in for you.
 >
-> What did the parent say?
+> What did the household say?
 >
-> Consent given _(help text:)_ A parent agreed. The notice is drafted for you to send.
+> Consent given _(help text:)_ The adult you name below agreed. The notifications are drafted for you to send.
 >
-> Consent refused _(help text:)_ A parent said no. No notice is drafted, and the record says so.
+> Consent refused _(help text:)_ The adult you name below said no. No notification is drafted, and the record says so.
 >
 > Not asked yet _(help text:)_ You could not ask yet. Say why: you get a task to ask within 7 days.
 >
-> Which adult gave consent / Which adult refused
+> Which adult gave consent / Which adult refused _(each adult listed as, for example, "Adult 1, aged 34")_
+>
+> The record and the notifications will say consent was given by ⟨Adult 1⟩.
 >
 > How you asked: In person · By phone · In writing
 
-If nothing is chosen: "Record whether a parent consents to the council telling the children’s school, GP and health visitor."
+If nothing is chosen: "Record whether an adult in the household consents to the council telling the children’s school, GP and health visitor."
+
+Until this version the screen said "Ask a parent" and "What did the parent say?" while letting any adult be chosen. The product records no relationships, so it no longer calls the person a parent; the drafts say "With the consent of ⟨Adult 1⟩ (an adult in the household)".
 
 **Legal basis cited.** `Housing Act 1996 s213AA (Children’s Wellbeing and Schools Act 2026), in force 1 Sep 2026: notify within 14 days, with consent`
 
 **Our questions.**
 
-- (a) **Is consent required by s213AA at all**, and if so whose: the applicant, a parent, anyone with parental responsibility, the child (for an older child)? The screen says "parent" but the product accepts any adult in the household, including a 16-year-old sibling or a grandparent.
+- (a) **Is consent required by s213AA at all**, and if so whose: the applicant, a parent, anyone with parental responsibility, the child (for an older child)? The product accepts any adult in the household (anyone 16 or over), including a 16-year-old sibling or a grandparent, and now says so rather than calling them a parent. Should it record the person's relationship to the children, or limit who may be chosen?
 - (b) Is one consent for all recipients and all children right, or must it be given per child, or per recipient (school, GP, health visitor separately)?
 - (c) Is a consent given by phone, recorded by the officer, sufficient evidence?
 - (d) Is the wording of the screen right?
@@ -1145,9 +1149,9 @@ If nothing is chosen: "Record whether a parent consents to the council telling t
 
 > Why consent has not been asked yet
 >
-> For example: placed at 02:00 and the parent was asleep; will ask at the morning visit.
+> For example: placed at 02:00 and the adults were asleep; will ask at the morning visit.
 >
-> _Task:_ Ask a parent for consent to notify the school, GP and health visitor
+> _Task:_ Ask an adult in the household for consent to notify the school, GP and health visitor
 
 **Legal basis cited.** `Council practice: ask within 7 days so the s213AA notice can still go within 14 days`
 
@@ -1166,7 +1170,7 @@ If nothing is chosen: "Record whether a parent consents to the council telling t
 
 **What the officer sees.**
 
-> Consent was refused by ⟨Adult 1⟩, so no notice is drafted.
+> Consent was refused by ⟨Adult 1⟩, so no notification is drafted.
 >
 > Record a change to consent
 >

@@ -230,7 +230,7 @@ export function Decide({ searchId, propertyId }: { searchId: string; propertyId?
         <Section
           id="consent"
           title="Consent to tell the children’s school, GP and health visitor"
-          description="Ask a parent. Record what they said, or why you have not asked yet. Nothing is filled in for you."
+          description="Ask an adult in the household. Record who answered and what they said, or why you have not asked yet. Nothing is filled in for you."
         >
           <ConsentFields household={s.household} value={consent} onChange={setConsent} issues={issues} />
         </Section>

@@ -269,3 +269,18 @@ describe('9.3: one s213AA draft per recipient; each school sees only its own pup
     expect(v.s213aaBlocked).toMatch(/^Consent has not been asked yet/)
   })
 })
+
+describe('8.1: consent wording agrees with who may be chosen', () => {
+  it('the rules, the task and the drafts speak of the adult chosen, never "a parent"', async () => {
+    const { validateConsent } = await import('../src/engine/decision')
+    const h = SCENARIOS.find(s => s.id === 'brief')!.household(MON)
+    expect(validateConsent({}, h)[0].message).toBe(
+      'Record whether an adult in the household consents to the council telling the children’s school, GP and health visitor.',
+    )
+    const { d } = await placed('brief', { status: 'not_asked', reason: 'Placed at 02:00; will ask in the morning.' })
+    const t = tasks(d, at('10:00', MON)).find(x => x.kind === 'consent')!
+    expect(t.title).toBe('Ask an adult in the household for consent to notify the school, GP and health visitor')
+    const ui = await import('node:fs').then(fs => fs.readFileSync(new URL('../src/ui/consent.tsx', import.meta.url), 'utf8'))
+    expect(ui).not.toMatch(/parent/i)
+  })
+})
