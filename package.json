@@ -21,7 +21,10 @@
     "check:server-bundle": "node scripts/build-server.mjs --check",
     "check:bundles": "node scripts/check-bundles.mjs",
     "build:hosted": "vite build --outDir dist-hosted",
-    "walkthrough:hosted": "node scripts/walkthrough-hosted.mjs"
+    "walkthrough:hosted": "node scripts/walkthrough-hosted.mjs",
+    "drill:restore": "node scripts/restore-drill.mjs",
+    "backup:export": "node scripts/backup-export.mjs",
+    "backup:verify": "node scripts/backup-verify.mjs"
   },
   "dependencies": {
     "@react-pdf/renderer": "4.9.0",
