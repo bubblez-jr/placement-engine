@@ -5666,7 +5666,7 @@ function dataOf(c) {
 async function runReminders(db, rc, now, opts = {}) {
   const counts = zero();
   const deadline = Date.now() + (opts.budgetMs ?? 5e4);
-  const ids = (await asJob(db, "select placement.reminder_councils() as id", [])).map((r) => r.id);
+  const ids = (await asJob(db, "select placement.reminder_councils() as id", [])).map((r) => r.id).filter((id) => !opts.councilIds || opts.councilIds.includes(id));
   for (const councilId of ids) {
     if (Date.now() > deadline) break;
     const [row] = await asJob(db, "select placement.reminder_council($1) as c", [councilId]);
