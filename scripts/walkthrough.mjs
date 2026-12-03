@@ -315,12 +315,32 @@ expect('confirmBlockedUntilApproval', await page.isDisabled('#act-confirm_provid
 expect('officerCannotApprove', await page.locator('#approval >> text=cannot approve an exception').isVisible())
 await shot(page, '13b-override-awaiting-approval.png')
 await page.click('#update-consent')
+expect('consentAsksTheHousehold', await page.locator('legend:has-text("What did the household say?")').isVisible())
+expect('consentNeverSaysParent', !/parent/i.test(await page.textContent('#consent form')))
 await page.check('#consent-status')
 await page.selectOption('#consent-givenBy', 'Adult 2')
+expect('consentNamesThePerson', (await page.textContent('#consent-givenBy-named')).includes('consent was given by Adult 2'))
 await page.check('#consent-method-phone')
 await page.click('button:has-text("Save consent")')
 await page.waitForSelector('text=The decision record is unchanged')
 expect('consentUpdateIsNewRecord', await page.locator('text=/Record #\\d+: changed by Sam Okafor/').isVisible())
+{
+  // Legal review 9.3: a draft per recipient; each school sees only its own pupils.
+  const drafts = await page.locator('#notice-s213aa textarea').evaluateAll(els => els.map(e => e.value))
+  const schools = drafts.filter(t => !/^To: the (children's GP|health visitor)/.test(t)).map(t => t.split('\n')[0].slice(4))
+  expect(
+    'notificationPerRecipient',
+    drafts.length >= 4 && drafts.some(t => t.startsWith("To: the children's GP practice")) && drafts.some(t => t.startsWith('To: the health visitor')),
+  )
+  expect(
+    'eachSchoolOnlyItsOwn',
+    drafts.every(t => schools.filter(sc => t.includes(sc)).length <= 1),
+  )
+  expect(
+    'consentLineNamesAdult',
+    drafts.every(t => t.includes('With the consent of Adult 2 (an adult in the household)')),
+  )
+}
 await shot(page, '14-decision-consent-updated.png')
 
 // Out-of-hours example: last resort and the six-week clock
@@ -346,6 +366,9 @@ await page.selectOption('#moveon-owner', 'u-ta-2')
 await page.fill('#moveon-targetDate', ukToday(28))
 await page.selectOption('#moveon-route', 'self_contained_ta')
 expect('sharedFamilyNeedsApproval', await page.locator('#exceptions >> text=A family in B&B or shared accommodation').isVisible())
+// Placed from yesterday (the night before), moving in today: the six-week limit moves with the real move-in.
+await page.fill('#startDate', ukToday(-1))
+expect('moveOnLimitSaysProvisional', (await page.textContent('#moveon-targetDate-hint')).includes('provisional until the move-in is recorded'))
 await shot(page, '15b-decide-bnb-plan.png')
 await page.click('button:has-text("Record decision")')
 await page.waitForSelector('#placement')
@@ -363,9 +386,37 @@ await submitIn(page, 'placement-step')
 await sealed(page)
 await shot(page, '15c-placement-out-of-hours.png')
 
+// Legal review 4.4: one six-week limit date everywhere. Before the move-in it is provisional, counted from the planned
+// start (yesterday); once the household has moved in (today) it is counted from the move-in, on every view.
+const limitBefore = ukShort(ukToday(41))
+const limitAfter = ukShort(ukToday(42))
+const limitRow = () => page.textContent('#deadlines tr:has-text("Move the family out")')
+expect('sixWeekProvisionalOnCounter', (await page.textContent('#shared-stay-limit')).includes(`${limitBefore} (provisional: counted from the planned start`))
+expect('sixWeekProvisionalInDeadlines', (await limitRow()).includes(limitBefore) && (await limitRow()).includes('provisional'))
+await page.click('#act-offer')
+await page.check('#pl-method')
+await submitIn(page, 'placement-step')
+await sealed(page)
+await page.click('#act-accept')
+await submitIn(page, 'placement-step')
+await sealed(page)
+await page.click('#act-check_in')
+await page.fill('#pl-checkedInOn', ukToday())
+await submitIn(page, 'placement-step')
+await sealed(page)
+const moved = `${limitAfter} (counted from the move-in on ${ukShort(ukToday())})`
+expect('sixWeekFromMoveInOnCounter', (await page.textContent('#shared-stay-limit')).includes(moved))
+expect('sixWeekFromMoveInInDeadlines', (await limitRow()).includes(limitAfter) && (await limitRow()).includes('counted from the move-in'))
+expect('sixWeekLadderFromMoveIn', (await page.textContent('#tasks li[data-task$=":1"][data-task^="bnb-review:"]')).includes(ukShort(ukToday(7))))
+await page.locator('#deadlines').scrollIntoViewIfNeeded()
+await shot(page, '15e-six-week-from-move-in.png')
+await page.click('text=Open the audit pack')
+await page.waitForSelector('text=Seal intact')
+expect('sixWeekSameInAuditPack', (await page.textContent('body')).includes(`Six-week limit`) && (await page.textContent('body')).includes(moved))
+
 // Completing a task needs evidence
 await page.click('#nav-tasks')
-await page.waitForSelector('text=Reminders are in this app only')
+await page.waitForSelector('#reminders-mode >> text=Reminders are in this app only')
 expect('inAppOnlyNoticeShown', true)
 const s213 = page.locator('li[data-task^="s213aa:"]:has-text("HN-26-0350")')
 await s213.locator('button[data-action="complete"]').click()
@@ -379,6 +430,50 @@ await page.click('#tasks-filter-done')
 expect('taskCompletedWithEvidence', await page.locator('li[data-task^="s213aa:"]:has-text("EMAIL-S213-0350")').isVisible())
 await page.click('#tasks-filter-open')
 await shot(page, '15d-tasks-officer.png')
+
+// Legal review 9.5: a household fleeing abuse. The drafts withhold the new address until the officer records a deliberate choice.
+await page.click('nav >> text=Overview')
+await page.click('text=Wheelchair user and two children, fleeing abuse')
+await page.click('button:has-text("Find placements")')
+await page.waitForSelector('text=Placement options')
+await page.click('text=Review and record decision')
+await page.check('#consent-status')
+await page.selectOption('#consent-givenBy', 'Adult 1')
+await page.check('#consent-method')
+await page.check('#confirm')
+await page.click('button:has-text("Record decision")')
+await page.waitForSelector('#placement')
+expect('safeguardingWarningShown', await page.locator('#safeguarding-s213aa >> text=The household has a safeguarding flag').isVisible())
+const withheld = await page.locator('#notice-s213aa textarea').evaluateAll(els => els.map(e => e.value))
+expect(
+  'addressWithheldInEveryDraft',
+  withheld.length >= 3 &&
+    withheld.every(t => /New address: withheld\. The household has a safeguarding flag/.test(t) && t.includes('To obtain it, contact Sam Okafor')),
+)
+await page.locator('#notice-s213aa').scrollIntoViewIfNeeded()
+await shot(page, '19a-safeguarding-address-withheld.png')
+await page.click('#release-s213aa-open')
+await page.fill('#release-s213aa-reason', 'The school safeguarding lead needs it; checked with the DA coordinator today.')
+await page.click('#notice-s213aa form button[type="submit"]')
+await page.waitForSelector('#notice-s213aa >> text=chose to include the address')
+const released = await page.locator('#notice-s213aa textarea').evaluateAll(els => els.map(e => e.value))
+expect(
+  'addressOnlyAfterRecordedChoice',
+  released.every(t => /New address: (?!withheld)\S/.test(t)),
+)
+expect('releaseIsSealed', await page.locator('#history >> text=chose to include the new address').isVisible())
+// Legal review 9.2: that placement does not go ahead. No live draft remains, and the deadlines say why they no longer apply.
+await page.click('#act-cancel')
+await page.fill('#pl-cancelReason', 'The household was offered a refuge place through the domestic abuse service.')
+await submitIn(page, 'placement-step')
+await sealed(page)
+expect(
+  'endedPlacementOffersNoDraft',
+  (await page.locator('#notices-ended').isVisible()) && (await page.locator('#notice-s213aa textarea, #notice-s208 textarea').count()) === 0,
+)
+expect('endedPlacementDeadlinesStruck', await page.locator('#deadlines >> text=No longer applies. The placement was cancelled').first().isVisible())
+await page.locator('#deadlines').scrollIntoViewIfNeeded()
+await shot(page, '19b-placement-cancelled-no-notice.png')
 
 // Switch to a manager: the audit log, tamper demo, and a policy screen they cannot publish from
 await switchUser(page, 'u-mgr-1')
@@ -923,6 +1018,11 @@ await dp.click('nav >> text=Overview')
 await dp.click('tbody tr:has-text("HN-26-0412")')
 await dp.waitForSelector('#shared-stay-counter')
 await shot(dp, '37-placement-bnb-dark.png')
+await dp.click('nav >> text=Overview')
+await dp.click('tbody tr:has-text("HN-26-0350")')
+await dp.waitForSelector('#notice-s213aa')
+await dp.locator('#notice-s213aa').scrollIntoViewIfNeeded()
+await shot(dp, '37b-notices-dark.png')
 await dp.click('#nav-properties')
 await shot(dp, '38-properties-dark.png')
 await dp.click('#nav-home')
@@ -999,6 +1099,11 @@ await pp.click('tbody tr:has-text("HN-26-0412")')
 await pp.waitForSelector('#shared-stay-counter')
 await measure()
 await shot(pp, '48-placement-bnb-phone.png')
+await pp.click('#nav-home')
+await pp.click('tbody tr:has-text("HN-26-0350")')
+await pp.waitForSelector('#notice-s213aa')
+await measure()
+await shot(pp, '48b-notices-phone.png')
 await pp.click('#nav-approvals')
 await pp.waitForSelector('text=Waiting (')
 await pp.locator('li[data-approval] button:has-text("Approve or reject")').first().click()
