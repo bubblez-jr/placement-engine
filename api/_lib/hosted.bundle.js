@@ -4016,6 +4016,11 @@ function canFindMove(p, placements) {
   return { ok: true };
 }
 var ENDED_BEFORE_MOVE_IN = ["refused", "cancelled", "hold_expired"];
+function consentChangeBlock(p) {
+  if (!p || !ENDED_BEFORE_MOVE_IN.includes(p.state)) return null;
+  const how = p.state === "refused" ? "The household refused this placement" : p.state === "cancelled" ? "This placement was cancelled" : "The hold on this placement lapsed";
+  return `${how} and the household did not move in, so nobody is notified and consent can no longer be changed here. If the household is placed again, record consent on that decision.`;
+}
 function validateSearchLinks(caseRef, links, placements) {
   const issues = [];
   const error = (path, message) => issues.push({ path, message, severity: "error" });
@@ -4508,6 +4513,8 @@ async function cmdUpdateConsent(d, ctx, seq, input) {
   const h = rec.snapshot.search.household;
   if (!rec.snapshot.decision.chosenPropertyId || !hasChildren(h))
     throw new RefusedError("Consent to notify school and health services applies only to a placement of a household with children.");
+  const ended = consentChangeBlock(placementOf(d.chain, rec, ctx.now));
+  if (ended) throw new RefusedError(ended);
   const issues = validateConsent(input, h);
   if (issues.some((i) => i.severity === "error")) throw new ValidationError(issues);
   const actor = actorRef(ctx.user);

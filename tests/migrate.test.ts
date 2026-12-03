@@ -89,6 +89,19 @@ describe('schema-1 records still render through the shared views', () => {
 describe('new records after old ones', () => {
   it('a V2 decision and a consent event append to a schema-1 chain, and the whole chain verifies', async () => {
     let d = migrate(raw(), NOW)!
+    // a later consent answer on the schema-1 record whose tick-box was unticked, while its hold still stands (it lapses on
+    // 11 Nov; consent cannot be changed on a placement that ended before move-in)
+    const before = JSON.stringify(d.chain[1])
+    const ev = await cmdUpdateConsent(d, { ...officer, now: '2026-11-10T09:00:00.000Z', today: '2026-11-10' }, 2, {
+      status: 'given',
+      givenBy: 'Adult 2',
+      method: 'phone',
+      note: 'Rang back after school run.',
+    })
+    d = ev.data
+    expect(JSON.stringify(d.chain[1])).toBe(before)
+    expect(ev.record.snapshot.about).toEqual({ seq: 2, rowHash: d.chain[1].rowHash })
+    expect(ev.record.snapshot.event).toMatchObject({ type: 'consent_updated', previous: { legacyConsentToNotify: false } })
     const s = d.searches.find(x => x.id === 'S-FIX-DIALYSIS')!
     // the stored search predates schema 2 and has no validation field: deciding on it still works
     const decided = await cmdDecide(
@@ -107,19 +120,12 @@ describe('new records after old ones', () => {
       roleLabel: 'Temporary accommodation officer',
     })
 
-    // a later consent answer on the schema-1 record whose tick-box was unticked
-    const before = JSON.stringify(d.chain[1])
-    const ev = await cmdUpdateConsent(d, officer, 2, { status: 'given', givenBy: 'Adult 2', method: 'phone', note: 'Rang back after school run.' })
-    d = ev.data
-    expect(JSON.stringify(d.chain[1])).toBe(before)
-    expect(ev.record.snapshot.about).toEqual({ seq: 2, rowHash: d.chain[1].rowHash })
-    expect(ev.record.snapshot.event).toMatchObject({ type: 'consent_updated', previous: { legacyConsentToNotify: false } })
     expect(await verifyChain(d.chain)).toEqual({ ok: true, checked: 4 })
 
     const rec2 = decisionRecords(d.chain).find(r => r.seq === 2)!
     const cur = currentConsent(d.chain, rec2)
     expect(cur.now).toMatchObject({ kind: 'record', consent: { status: 'given', givenBy: 'Adult 2', recordedBy: { name: 'Priya Raman' } } })
-    expect(cur.updates.map(u => u.seq)).toEqual([4])
+    expect(cur.updates.map(u => u.seq)).toEqual([3])
     // the sealed "ask again" clock reads as the notification now that consent is given
     expect(clocksNow(d.chain, rec2).find(c => c.key === 's213aa')!.label).toBe("Notify the children's school(s), GP and health visitor")
     expect(rec2.snapshot.clocks.find(c => c.key === 's213aa')!.label).toMatch(/Ask again/)

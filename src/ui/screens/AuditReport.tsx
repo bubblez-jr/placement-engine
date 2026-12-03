@@ -78,7 +78,7 @@ export function AuditReport({ seq }: { seq: number }) {
         <div className="flex flex-wrap items-center gap-2" id="exports">
           {!IS_DEMO_BUILD && (
             <>
-              <button id="export-pdf" className="btn btn-primary" onClick={pdf} disabled={!can}>
+              <button id="export-pdf" className="btn btn-primary" onClick={pdf} disabled={!can} aria-describedby="pdf-note">
                 <Icon name="download" size={15} />
                 {ex.busy === 'audit_pdf' ? 'Preparing PDF…' : 'Download PDF'}
               </button>
@@ -98,6 +98,12 @@ export function AuditReport({ seq }: { seq: number }) {
             Copy record (JSON)
           </button>
         </div>
+        {!IS_DEMO_BUILD && (
+          <p id="pdf-note" className="w-full text-xs text-muted">
+            The PDF is a copy for printing and filing. It is not tagged for screen readers: this page shows the same sealed record and is the accessible
+            version.
+          </p>
+        )}
       </div>
       <div className="grid gap-2">
         <ExportStatus ex={ex} id="export-status" />

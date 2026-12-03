@@ -333,6 +333,9 @@ try {
   expect('tasksSayEmailOn', (await inv.page.textContent('#reminders-mode')).includes('Task owners are also emailed'))
   await inv.page.waitForSelector('#reminders-sent li[data-reminder^="approval:"]', { timeout: 20_000 })
   expect('reminderInPersonsSentView', (await inv.page.textContent('#reminders-sent li[data-reminder^="approval:"]')).includes('emailed'))
+  // The task was made by another officer since this page last refreshed: its title shows at once, not only its kind (D.4).
+  await inv.page.waitForSelector('#reminders-sent li[data-reminder^="approval:"] >> text=for HN-26-1101', { timeout: 5_000 })
+  expect('reminderShowsTaskTitle', true)
   await inv.page.locator('#reminders-sent').scrollIntoViewIfNeeded()
   await shot(inv.page, '10-tasks-reminders-sent.png')
 

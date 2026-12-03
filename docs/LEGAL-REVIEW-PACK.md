@@ -1166,7 +1166,7 @@ Until this version the screen said "Ask a parent" and "What did the parent say?"
 
 ### 8.3 Refused consent, and later changes
 
-**What the product does.** If consent is refused, no notice is drafted and the deadline reads "Consent refused: do not notify the school, GP or health visitor". Consent can be changed later; each change is a new sealed record that points to the decision, which is never edited.
+**What the product does.** If consent is refused, no notice is drafted and the deadline reads "Consent refused: do not notify the school, GP or health visitor". Consent can be changed later; each change is a new sealed record that points to the decision, which is never edited. Once a placement has ended without the household moving in (refused, cancelled, or the hold lapsed), consent can no longer be changed on it: nobody is notified of a move that did not happen, and the product says so instead of offering the button.
 
 **What the officer sees.**
 
@@ -1175,6 +1175,10 @@ Until this version the screen said "Ask a parent" and "What did the parent say?"
 > Record a change to consent
 >
 > This adds a new sealed record that points to this decision. The decision itself is never edited.
+
+On a placement that ended before the household moved in:
+
+> ⟨The household refused this placement / This placement was cancelled / The hold on this placement lapsed⟩ and the household did not move in, so nobody is notified and consent can no longer be changed here. If the household is placed again, record consent on that decision.
 
 **Legal basis cited.** As 8.1.
 

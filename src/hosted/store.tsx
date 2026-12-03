@@ -64,6 +64,7 @@ export function HostedAppProvider({
   const [, bump] = useState(0)
   const stateRef = useRef(state)
   stateRef.current = state
+  const askedAbout = useRef(new Set<string>())
 
   const accept = useCallback((next: HostedState | undefined) => {
     if (next && next.revision >= stateRef.current.revision) setState(next)
@@ -216,7 +217,16 @@ export function HostedAppProvider({
       emailReminders: { configured: emailReminders },
       async myReminders() {
         try {
-          return (await api.call<{ ok: true; result: MyReminders }>('my-reminders', { method: 'GET' })).result
+          const result = (await api.call<{ ok: true; result: MyReminders }>('my-reminders', { method: 'GET' })).result
+          // A reminder about a task this screen has not heard of yet (another officer's command made it since the last
+          // refresh): fetch the council's state now, so the list shows the task's title, not only its kind. Once per task.
+          const known = new Set(derived.tasks.map(t => t.id))
+          const unknown = result.reminders.map(r => r.taskId).filter(id => !known.has(id) && !askedAbout.current.has(id))
+          if (unknown.length) {
+            for (const id of unknown) askedAbout.current.add(id)
+            await refresh()
+          }
+          return result
         } catch (e) {
           if (e instanceof SignedOutError) onSignedOut(e)
           throw e
@@ -226,7 +236,7 @@ export function HostedAppProvider({
       undoTamper: notHere,
       resetDemo: async () => notHere(),
     }
-  }, [data, derived, now, send, api, user, onSignedOut, emailReminders])
+  }, [data, derived, now, send, api, user, onSignedOut, emailReminders, refresh])
 
   const hosted = useMemo(() => ({ send: send as Send, api }), [send, api])
   return (

@@ -6,7 +6,8 @@ import { STAFF } from '../src/data/staff'
 import type { DecisionInput } from '../src/engine/decision'
 import { endOfDay } from '../src/engine/dates'
 import { sharedStayDay, sharedStayLimitDate, sixWeekLimit } from '../src/engine/placement'
-import { cmdDecide, cmdPlaceOutOfHours, cmdReleaseNoticeAddress, cmdSearch, cmdTransition, type CommandCtx } from '../src/store/commands'
+import { cmdDecide, cmdPlaceOutOfHours, cmdReleaseNoticeAddress, cmdSearch, cmdTransition, cmdUpdateConsent, type CommandCtx } from '../src/store/commands'
+import { consentChangeBlock } from '../src/engine/transfer'
 import { deadlinesNow, noticesOf } from '../src/audit/notices'
 import { PermissionError } from '../src/engine/permissions'
 import { ValidationError } from '../src/engine/validate'
@@ -163,6 +164,11 @@ describe('9.2: notices and deadlines after a placement ended before move-in', ()
       for (const k of ['s208', 's213aa']) expect(deadlines.find(c => c.key === k)!.noLongerApplies).toMatch(why)
       expect(deadlines.find(c => c.key === 's202')!.noLongerApplies).toBeUndefined()
       await expect(cmdReleaseNoticeAddress(d, officerAt('12:00', '2026-11-03'), 1, { notice: 's208', reason: 'x'.repeat(30) })).rejects.toThrow()
+      // 8.3: consent can no longer be changed on it (D.4): the screen offers no button, and the command refuses.
+      expect(consentChangeBlock(placementOf(d.chain, p.rec(d), now))).toMatch(/did not move in, so nobody is notified/)
+      await expect(cmdUpdateConsent(d, officerAt('12:00', '2026-11-03'), 1, { status: 'refused', givenBy: 'Adult 1', method: 'phone' })).rejects.toThrow(
+        /consent can no longer be changed here/,
+      )
     })
   }
   it('a placement that went ahead keeps its drafts after the household moves out', async () => {
@@ -185,6 +191,8 @@ describe('9.2: notices and deadlines after a placement ended before move-in', ()
     const v = noticesOf(d.chain, rec(d), at('11:00', '2026-11-20'))
     expect(v.ended).toBeNull()
     expect(v.drafts.length).toBe(5)
+    // A placement that went ahead: consent can still be recorded.
+    expect(consentChangeBlock(placementOf(d.chain, rec(d), at('11:00', '2026-11-20')))).toBeNull()
   })
 })
 

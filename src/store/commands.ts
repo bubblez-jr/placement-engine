@@ -57,7 +57,7 @@ import { caseNoteText, decisionJson, exportFileName, placementsCsv } from '../au
 import { noticesOf, RELEASE_REASON_MIN_CHARS } from '../audit/notices'
 import { SYNTHETIC_DECISION_NOTE, SYNTHETIC_NOTE } from '../audit/labels'
 import { sha256Hex } from '../audit/hash'
-import { followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
+import { consentChangeBlock, followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
 import { parsePropertiesCsv, parseSuppliersCsv } from '../data/csv'
 import {
   FactsChangedError,
@@ -335,6 +335,8 @@ export async function cmdUpdateConsent(
   const h = rec.snapshot.search.household
   if (!rec.snapshot.decision.chosenPropertyId || !hasChildren(h))
     throw new RefusedError('Consent to notify school and health services applies only to a placement of a household with children.')
+  const ended = consentChangeBlock(placementOf(d.chain, rec, ctx.now))
+  if (ended) throw new RefusedError(ended)
   const issues = validateConsent(input, h)
   if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
   const actor = actorRef(ctx.user!)

@@ -187,6 +187,21 @@ export function Shell({ extras = {} }: { extras?: ShellExtras }) {
   )
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
+      {/* The first Tab stop: past the menu to the screen itself (2.4.1). A button, because the address bar's # is the menu's. */}
+      <button
+        type="button"
+        id="skip-to-main"
+        className="btn btn-primary sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50"
+        onClick={() => {
+          const h1 = mainRef.current?.querySelector<HTMLElement>('h1')
+          const target = h1 ?? mainRef.current
+          if (!target) return
+          target.tabIndex = -1
+          target.focus()
+        }}
+      >
+        Skip to the page
+      </button>
       <div style={{ background: 'var(--rail)' }}>
         <aside
           className="rail-area lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col"

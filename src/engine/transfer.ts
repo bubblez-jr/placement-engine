@@ -56,6 +56,23 @@ export function canFindMove(p: Placement, placements: Placement[]): { ok: true }
 export const ENDED_BEFORE_MOVE_IN = ['refused', 'cancelled', 'hold_expired'] as const
 
 /**
+ * Consent to notify the school, GP and health visitor is about a move that is
+ * happening. Once a placement ended without the household moving in there is
+ * nothing to notify anyone of, so no change to consent is recorded on it.
+ * Null if a change may be recorded.
+ */
+export function consentChangeBlock(p: Pick<Placement, 'state'> | null): string | null {
+  if (!p || !(ENDED_BEFORE_MOVE_IN as readonly string[]).includes(p.state)) return null
+  const how =
+    p.state === 'refused'
+      ? 'The household refused this placement'
+      : p.state === 'cancelled'
+        ? 'This placement was cancelled'
+        : 'The hold on this placement lapsed'
+  return `${how} and the household did not move in, so nobody is notified and consent can no longer be changed here. If the household is placed again, record consent on that decision.`
+}
+
+/**
  * Checks on a linked search, before it runs. Issue paths: `caseRef` (the field
  * the officer would change) and `link` (the banner that explains the link).
  */

@@ -482,6 +482,11 @@ expect(
   (await page.locator('#notices-ended').isVisible()) && (await page.locator('#notice-s213aa textarea, #notice-s208 textarea').count()) === 0,
 )
 expect('endedPlacementDeadlinesStruck', await page.locator('#deadlines >> text=No longer applies. The placement was cancelled').first().isVisible())
+expect(
+  'endedPlacementOffersNoConsentChange',
+  (await page.locator('#consent-closed >> text=consent can no longer be changed here').isVisible()) &&
+    (await page.locator('#consent button:has-text("Record a change to consent")').count()) === 0,
+)
 await page.locator('#deadlines').scrollIntoViewIfNeeded()
 await shot(page, '19b-placement-cancelled-no-notice.png')
 
@@ -1244,7 +1249,10 @@ const kb = { stops: 0, invisible: [], lost: [] }
   await tabTo(k, '#signin-u-ta-1', kb)
   await k.keyboard.press('Enter')
   await k.waitForSelector('nav[aria-label="Main"]')
-  await tabTo(k, '#nav-new', kb)
+  await tabTo(k, '#skip-to-main', kb)
+  await k.keyboard.press('Enter')
+  expect('keyboardSkipToPage', await k.evaluate(() => document.activeElement?.tagName === 'H1'))
+  await tabTo(k, '#nav-new', kb, { back: true })
   await k.keyboard.press('Enter')
   await k.waitForSelector('#caseRef')
   expect('screenNamesTheTab', (await k.title()) === 'Household needs · Placement Engine')

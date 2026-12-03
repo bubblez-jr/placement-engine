@@ -33,6 +33,7 @@ import { Icon } from '../icons'
 import { quoted } from '../../engine/text'
 import { countsText, taskCounts } from '../../engine/tasks'
 import { ConsentFields, ConsentText } from '../consent'
+import { consentChangeBlock } from '../../engine/transfer'
 
 function CopyBox({ id, text, label }: { id: string; text: string; label: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'select'>('idle')
@@ -508,7 +509,13 @@ export function DecisionRecord({ seq }: { seq: number }) {
             </ul>
           )}
           {blocked && <p className="mt-3 rounded-md bg-sunken p-3 text-sm">{blocked}</p>}
-          <UpdateConsent seq={r.seq} household={search.household} />
+          {consentChangeBlock(placement) ? (
+            <p className="mt-3 rounded-md bg-sunken p-3 text-sm" id="consent-closed">
+              {consentChangeBlock(placement)}
+            </p>
+          ) : (
+            <UpdateConsent seq={r.seq} household={search.household} />
+          )}
         </Section>
       )}
 

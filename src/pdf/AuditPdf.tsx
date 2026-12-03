@@ -63,7 +63,7 @@ function AuditDoc({ r, chain, now, mode }: { r: DecisionRecord; chain: ChainReco
         : 'synthetic example place'
   const money = (n: number) => `£${n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   return (
-    <Document title={`Placement decision record ${r.seq}`} author={rs.councilName} subject={`Case ${s.household.caseRef}`}>
+    <Document language="en-GB" title={`Placement decision record ${r.seq}`} author={rs.councilName} subject={`Case ${s.household.caseRef}`}>
       <Page size="A4" style={st.page}>
         <Text style={st.small}>{rs.councilName} · Housing Needs</Text>
         <Text style={st.h1}>Placement decision record #{r.seq}</Text>

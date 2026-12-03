@@ -18,6 +18,14 @@ describe('audit pack PDF', () => {
     const a = await renderAuditPdf(old, d.chain, NOW)
     expect(a.size).toBeGreaterThan(5000)
 
+    // A later consent answer while the old record's hold still stood (it lapses on 11 Nov).
+    d = (
+      await cmdUpdateConsent(d, { ...ctx, now: '2026-11-10T09:00:00.000Z', today: '2026-11-10' }, 2, {
+        status: 'refused',
+        givenBy: 'Adult 1',
+        method: 'written',
+      })
+    ).data
     const s = d.searches.find(x => x.id === 'S-FIX-DIALYSIS')!
     d = (
       await cmdDecide(
@@ -28,7 +36,6 @@ describe('audit pack PDF', () => {
         { resultsOpenedAt: NOW, propertiesOpened: [], comparisonOpened: false },
       )
     ).data
-    d = (await cmdUpdateConsent(d, ctx, 2, { status: 'refused', givenBy: 'Adult 1', method: 'written' })).data
     const b = await renderAuditPdf(decisionRecords(d.chain)[1], d.chain, NOW)
     expect(b.size).toBeGreaterThan(5000)
     const c = await renderAuditPdf(decisionRecords(d.chain)[2], d.chain, NOW)
