@@ -28,7 +28,7 @@ function withDb(url, db, user, password) {
   return u.toString()
 }
 
-export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinutes = 30, log = () => undefined } = {}) {
+export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinutes = 30, pageBytes, log = () => undefined } = {}) {
   const cleanup = []
   const stop = async () => {
     while (cleanup.length)
@@ -96,6 +96,8 @@ export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinut
       HOSTED_IDLE_MINUTES: String(idleMinutes),
       CRON_SECRET: 'local-cron-secret',
       APP_URL: base,
+      // A smaller page budget than production's, so a short local history still loads in several pages (honoured only off Vercel).
+      ...(pageBytes ? { API_PAGE_BYTES: String(pageBytes) } : {}),
     }
     // Email: off until switched on (setEmail). When on, Resend is a stand-in on this machine that keeps every message.
     const emails = []

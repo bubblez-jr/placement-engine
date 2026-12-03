@@ -10,6 +10,8 @@
 //   - an administrator invites someone, the invitation link is used to set a
 //     password and set up the authenticator, and an officer is switched off;
 //   - an officer of a second council sees none of the first council's data;
+//   - a council's records arriving in several pages behind a loading state
+//     (the page budget is lowered to 250 KB for this run, so a short history pages);
 //   - an idle session signs itself out.
 // Screenshots (light, dark, phone) go to screenshots/hosted/. Prints a JSON
 // summary like the demo walkthrough and exits non-zero if a check fails.
@@ -40,7 +42,7 @@ let overflow = 0
 const pages = []
 const consoleLog = []
 const t0 = Date.now()
-const stack = await startLocalHosted({ idleMinutes: 5, log: m => console.error(`[stack] ${m}`) })
+const stack = await startLocalHosted({ idleMinutes: 5, pageBytes: 250_000, log: m => console.error(`[stack] ${m}`) })
 const browser = await chromium.launch()
 // The hosted build the stack just made holds no server setting by name, and none of the stack's secret values.
 const bundleCheck = spawnSync(process.execPath, ['scripts/check-bundles.mjs', '--hosted', 'dist-hosted-local'], {
@@ -372,6 +374,53 @@ try {
   expect('importSeenByAnotherOfficer', await winner.page.locator(`text=${renamed}`).first().isVisible())
   await winner.page.click('#nav-audit')
   expect('importSealedInAuditLog', await winner.page.locator('td:has-text("Property list imported")').first().isVisible())
+
+  // --- A council's records arrive in pages: the loading state, then the app, with the same records as everyone else ---
+  {
+    const sealedNow = (await stack.owner.query('select seq from placement.chain_heads where council_id = $1', [A])).rows[0].seq
+    for (const [suffix, opts] of [
+      ['', {}],
+      ['-dark', { colorScheme: 'dark' }],
+      ['-phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
+    ]) {
+      const ld = await open(`loading${suffix}`, opts)
+      // Each page of the state is held back a little, as on a slow connection, so the loading state can be seen.
+      let statePages = 0
+      let pagesBeforeApp = null
+      await ld.page.route(/\/api\/v1\?op=state/, async route => {
+        statePages++
+        const res = await route.fetch()
+        await new Promise(r => setTimeout(r, 1_200))
+        await route.fulfill({ response: res })
+      })
+      await ld.page.waitForSelector('#signin-email')
+      await ld.page.fill('#signin-email', adm.email)
+      await ld.page.fill('#signin-password', adm.password)
+      await ld.page.click('#signin-submit')
+      await ld.page.waitForSelector('text=Enter your code')
+      await ld.page.fill('#mfa-code', await code(adm.email))
+      await ld.page.click('#mfa-submit')
+      await ld.page.waitForSelector('#loading-label:has-text("sealed records loaded")')
+      const label = await ld.page.textContent('#loading-label')
+      expect(`loadingSaysHowFar${suffix}`, /^\d+ of \d+ sealed records loaded$/.test(label.trim()) || /^All \d+ sealed records loaded/.test(label.trim()))
+      expect(`loadingHasProgressBar${suffix}`, (await ld.page.locator('[role="progressbar"][aria-valuenow]').count()) === 1)
+      await measure(ld.page)
+      await shot(ld.page, `12-loading-records${suffix}.png`)
+      await ld.page.waitForSelector('nav[aria-label="Main"]', { timeout: 60_000 })
+      pagesBeforeApp = statePages
+      expect(`loadedInSeveralPages${suffix}`, pagesBeforeApp >= 3)
+      await ld.page.unroute(/\/api\/v1\?op=state/)
+      await ld.page.click('#nav-audit')
+      await ld.page.waitForSelector(`text=Sealed records (${sealedNow})`, { timeout: 20_000 })
+      expect(`pagedCopyHasEveryRecord${suffix}`, true)
+      if (!suffix) {
+        await ld.page.click('button:has-text("Check every seal")')
+        await ld.page.waitForSelector('[role="status"]:has-text("records intact")')
+        expect('pagedCopyVerifies', await ld.page.locator(`[role="status"]:has-text("All ${sealedNow} records intact")`).isVisible())
+      }
+      await ld.ctx.close()
+    }
+  }
 
   // --- A second council sees nothing of the first ---
   const sb = await open('council B')
