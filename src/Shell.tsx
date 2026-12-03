@@ -134,6 +134,9 @@ export function Shell({ extras = {} }: { extras?: ShellExtras }) {
   const routeKey = JSON.stringify(route)
   const firstScreen = useRef(true)
   useEffect(() => {
+    // Each screen names the browser tab (WCAG 2.4.2), from its heading.
+    const heading = mainRef.current?.querySelector('h1')?.textContent?.trim()
+    document.title = heading ? `${heading} · Placement Engine` : 'Placement Engine'
     if (firstScreen.current) {
       firstScreen.current = false
       return

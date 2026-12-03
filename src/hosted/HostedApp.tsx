@@ -68,10 +68,10 @@ function CodeField({ value, onChange, invalid }: { value: string; onChange: (v: 
         inputMode="numeric"
         autoComplete="one-time-code"
         pattern="[0-9]*"
-        maxLength={6}
         value={value}
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? 'mfa-error' : undefined}
+        // No maxLength: a pasted "123 456" keeps all six digits (the space is dropped here, not the last digit).
         onChange={e => onChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
       />
     </div>

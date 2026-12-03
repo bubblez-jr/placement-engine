@@ -1247,6 +1247,7 @@ const kb = { stops: 0, invisible: [], lost: [] }
   await tabTo(k, '#nav-new', kb)
   await k.keyboard.press('Enter')
   await k.waitForSelector('#caseRef')
+  expect('screenNamesTheTab', (await k.title()) === 'Household needs · Placement Engine')
   await tabTo(k, 'button[type="submit"]', kb)
   await k.keyboard.press('Enter')
   await k.waitForSelector('#error-summary')
@@ -1310,6 +1311,41 @@ const kb = { stops: 0, invisible: [], lost: [] }
   expect('keyboardFocusNeverLost', kb.lost.length === 0)
 }
 
+// ---------- Reflow (D.2): 320 CSS pixels wide (WCAG 1.4.10), and a desktop window at 200% zoom ----------
+// 200% zoom of a 1280 × 800 window is a 640 × 400 CSS-pixel page: the same layout, emulated with deviceScaleFactor 2.
+const reflow = {}
+for (const [name, opts] of [
+  ['320px', { viewport: { width: 320, height: 640 } }],
+  ['zoom200', { viewport: { width: 640, height: 400 }, deviceScaleFactor: 2 }],
+]) {
+  const { page: r } = await open(opts, `reflow-${name}`)
+  const widest = []
+  const at = async label => widest.push([label, await r.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)])
+  await r.goto(url)
+  await at('sign-in')
+  await signIn(r, 'u-ta-1')
+  await at('overview')
+  await r.click('nav >> text=New placement')
+  await r.click('button:has-text("Find placements")')
+  await r.waitForSelector('#error-summary')
+  await at('form with errors')
+  await r.click('nav >> text=Overview')
+  await r.click('text=Parent and three children, needed tonight')
+  await r.click('button:has-text("Find placements")')
+  await r.waitForSelector('text=Placement options')
+  await at('results')
+  await r.click('text=Review and record decision')
+  await r.waitForSelector('text=Record the placement decision')
+  await at('decide')
+  await r.click('nav >> text=Tasks')
+  await at('tasks')
+  await r.click('nav >> text=Audit log')
+  await at('audit log')
+  await shot(r, `90-reflow-${name}.png`)
+  reflow[name] = widest.filter(([, w]) => w > 0)
+  expect(`reflowNoSidewaysScroll${name}`, reflow[name].length === 0)
+}
+
 await browser.close()
 server.close()
 const failed = Object.entries(checks)
@@ -1322,6 +1358,7 @@ console.log(
       errors,
       cspViolations,
       accessibility: axeSummary(axeFound),
+      reflow,
       keyboard: { tabStops: kb.stops, focusNotVisible: [...new Set(kb.invisible)], focusLost: kb.lost },
       simulatedNetworkFailures: simulatedFailures.length,
       checksPassed: Object.keys(checks).length - failed.length,
