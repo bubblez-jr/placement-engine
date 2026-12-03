@@ -4,7 +4,7 @@ import { planReminders, reminderEmail, sendableNow, type PlannedReminder, type R
 import type { Property, StaffRole } from '../src/engine/types'
 import { activeRulesetOf, type AppData, type HashedRuleset } from '../src/store/data'
 import type { Db, Tx } from './db'
-import { RETRYABLE, SEND_FAILURE_TEXT, type EmailSender, type SendFailure } from './email'
+import { CONFIG_FAULTS, RETRYABLE, SEND_FAILURE_TEXT, type EmailSender, type SendFailure } from './email'
 
 // Email reminders (hosted mode), on the design in docs/ARCHITECTURE.md:
 // the scheduled job (every council, one digest per person per run) and the
@@ -35,9 +35,11 @@ export interface RunCounts {
   sent: number
   failed: number
   notSent: number
+  /** A fault in the email set-up met during the run (a rejected key or sending address): '' if none */
+  setupFault: string
 }
 
-const zero = (): RunCounts => ({ councils: 0, planned: 0, claimed: 0, emails: 0, sent: 0, failed: 0, notSent: 0 })
+const zero = (): RunCounts => ({ councils: 0, planned: 0, claimed: 0, emails: 0, sent: 0, failed: 0, notSent: 0, setupFault: '' })
 
 /**
  * Claim what is due, then send one email per person, then record. Claims are
@@ -78,6 +80,13 @@ async function deliver(
       counts.failed += ids.length
       continue
     }
+    if (counts.setupFault) {
+      // The email set-up refused an earlier message in this run: every other send would fail the same way.
+      // Recorded unsent with the same code; claimed again on the next run once the set-up is fixed.
+      await record('failed', counts.setupFault, null)
+      counts.failed += ids.length
+      continue
+    }
     const email = reminderEmail(
       items.map(i => i.item),
       { councilName: council.name, appUrl: rc.appUrl },
@@ -90,6 +99,7 @@ async function deliver(
     } else if (RETRYABLE.has(r.code)) {
       await record('failed', r.code, null)
       counts.failed += ids.length
+      if (CONFIG_FAULTS.has(r.code)) counts.setupFault = r.code
     } else {
       await record('not_sent', r.code, null)
       counts.notSent += ids.length

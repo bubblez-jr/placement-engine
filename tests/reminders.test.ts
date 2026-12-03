@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { planReminders, reminderEmail, sendableNow, type Recipient } from '../src/engine/reminders'
 import type { Task } from '../src/engine/tasks'
-import { resendRequest, resendSender, RETRYABLE, standInSender } from '../server/email'
+import { classifyRefusal, CONFIG_FAULTS, resendRequest, resendSender, RETRYABLE, SEND_FAILURE_TEXT, standInSender } from '../server/email'
 import { readConfig } from '../server/config'
 
 // C.1, the pure parts: who is due which reminder, what the email says, and the
@@ -118,7 +118,12 @@ describe('the Resend sender', () => {
     expect(await at(401)).toMatchObject({ ok: false, code: 'rejected_key' })
     expect(await at(403)).toMatchObject({ ok: false, code: 'rejected_key' })
     expect(await at(429)).toMatchObject({ ok: false, code: 'rate_limited' })
-    expect(await at(422)).toMatchObject({ ok: false, code: 'address_refused' })
+    // A 400 or 422 is the recipient's only when the answer says so; otherwise it is retried, never taken as final.
+    expect(await at(422)).toMatchObject({ ok: false, code: 'request_refused' })
+    expect(await at(422, { name: 'validation_error', message: 'Invalid `to` field. The email address needs to follow the `email@example.com` format.' })).toMatchObject({
+      ok: false,
+      code: 'address_refused',
+    })
     expect(await at(500)).toMatchObject({ ok: false, code: 'provider_error' })
     expect(await at(200, { nope: 1 })).toMatchObject({ ok: false, code: 'bad_response' })
     const net = resendSender({ apiKey: 'k', from: 'a@b.c', fetch: (async () => Promise.reject(new Error('down'))) as typeof fetch })
@@ -131,6 +136,7 @@ describe('the Resend sender', () => {
     })
     expect(await slow.send(msg)).toEqual({ ok: false, code: 'timeout' })
     expect(RETRYABLE.has('address_refused')).toBe(false)
+    expect(RETRYABLE.has('request_refused')).toBe(true)
     expect(RETRYABLE.has('not_configured')).toBe(false)
     expect(RETRYABLE.has('rate_limited')).toBe(true)
   })
@@ -157,5 +163,38 @@ describe('the Resend sender', () => {
     expect(prod.ok && prod.config.resendUrl).toBeNull()
     const elsewhere = readConfig({ ...base, RESEND_API_URL: 'https://evil.example/emails' })
     expect(elsewhere.ok && elsewhere.config.resendUrl).toBeNull()
+  })
+})
+
+describe('an email set-up fault is not the recipient’s (phase D)', () => {
+  const msg = { to: 'off@example.test', subject: 's', text: 't', html: '<p>h</p>', idempotencyKey: 'reminder-1' }
+  const at = (status: number, body: unknown) =>
+    resendSender({ apiKey: 'k', from: 'a@b.c', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch }).send(msg)
+  it('reads the provider’s answer: our sending address or domain, the key, or the recipient', async () => {
+    // Wording from Resend's documentation of its errors; unverified against the live service.
+    expect(await at(422, { name: 'invalid_from_address', message: 'Invalid `from` field.' })).toMatchObject({ code: 'sender_refused' })
+    expect(await at(403, { name: 'validation_error', message: 'The book-flo.com domain is not verified. Please, add and verify your domain.' })).toMatchObject({
+      code: 'sender_refused',
+    })
+    expect(await at(403, { name: 'validation_error', message: 'You can only send testing emails to your own email address.' })).toMatchObject({
+      code: 'sender_refused',
+    })
+    expect(await at(403, { name: 'invalid_api_key', message: 'API key is invalid' })).toMatchObject({ code: 'rejected_key' })
+    expect(await at(401, { name: 'missing_api_key', message: 'Missing API key in the authorization header.' })).toMatchObject({ code: 'rejected_key' })
+    expect(await at(422, { name: 'validation_error', message: 'Invalid `to` field.' })).toMatchObject({ code: 'address_refused' })
+    // A message about the recipient is never read as a set-up fault, even if it also mentions a domain.
+    expect(await at(422, { name: 'validation_error', message: 'Invalid `to` field: the recipient domain does not exist.' })).toMatchObject({
+      code: 'address_refused',
+    })
+    expect(await at(400, 'not json')).toMatchObject({ code: 'request_refused' })
+    expect(classifyRefusal(422, null)).toBe('request_refused')
+  })
+  it('set-up faults are retried and stop a run from sending more; the provider’s words are not kept', () => {
+    for (const c of ['rejected_key', 'sender_refused'] as const) {
+      expect(CONFIG_FAULTS.has(c)).toBe(true)
+      expect(RETRYABLE.has(c)).toBe(true)
+      expect(SEND_FAILURE_TEXT[c]).toMatch(/administrator must check the email settings/)
+    }
+    expect(CONFIG_FAULTS.has('address_refused')).toBe(false)
   })
 })

@@ -12,6 +12,19 @@ export const MAX_STAY_NIGHTS = 730
 export const ZONE_RADIUS_KM = { min: 0.1, max: 50 } as const
 
 /** Thrown by runSearch (and the store) when entered or imported data has errors. */
+/**
+ * A command refused for a reason written for the officer ("This task is
+ * already done."). Kept apart from every other error so that the hosted API
+ * passes these words on, and never the message of an unexpected failure
+ * (a database or network error), which could name internals.
+ */
+export class RefusedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RefusedError'
+  }
+}
+
 export class ValidationError extends Error {
   readonly issues: Issue[]
   constructor(issues: Issue[]) {

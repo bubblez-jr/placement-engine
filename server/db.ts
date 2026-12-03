@@ -67,21 +67,3 @@ export async function asCaller<T>(db: Db, caller: CallerTx, fn: (tx: Tx) => Prom
     client.release()
   }
 }
-
-/** The daily anchor: as placement_anchor, which may only run the anchor function. */
-export async function asAnchor(db: Db): Promise<number> {
-  const client = await db.connect()
-  try {
-    await checkConnection(client)
-    await client.query('begin')
-    await client.query('set local role placement_anchor')
-    const r = await client.query<{ n: number }>('select placement.anchor_heads() as n')
-    await client.query('commit')
-    return r.rows[0].n
-  } catch (e) {
-    await client.query('rollback').catch(() => undefined)
-    throw e
-  } finally {
-    client.release()
-  }
-}

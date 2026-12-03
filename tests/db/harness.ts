@@ -103,6 +103,9 @@ export const testConfig = (over: Partial<HostedConfig> = {}): HostedConfig => ({
   emailFrom: null,
   appUrl: 'https://placement.example',
   resendUrl: null,
+  // High enough for the races and the route matrices; the limits themselves are tested with low ones (tests/db/limits.test.ts).
+  rateLimits: { memberPerMinute: 100_000, addressPerMinute: 100_000, heavyPerMinute: 100_000, failedAuthPerMinute: 100_000 },
+  anchorEmailTo: [],
   ...over,
 })
 

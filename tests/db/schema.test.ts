@@ -23,6 +23,7 @@ const EXPECTED: Record<string, { select: boolean; insert: boolean; update: boole
   chain_anchors: { select: true, insert: false, update: false, delete: false },
   reminder_log: { select: true, insert: true, update: true, delete: false },
   travel_usage: { select: true, insert: true, update: true, delete: false },
+  rate_limits: { select: true, insert: true, update: true, delete: true },
 }
 
 let h: Harness
@@ -43,6 +44,7 @@ beforeAll(async () => {
       [c.id, c.by.ta_officer.userId],
     )
     await h.owner.query(`insert into placement.travel_usage (council_id, day, requests) values ($1, current_date, 3)`, [c.id])
+    await h.owner.query(`insert into placement.rate_limits (council_id, bucket, window_start, hits) values ($1, repeat('a', 64), now(), 1)`, [c.id])
   }
   const r = await h.call('anchor', null, {}, { method: 'GET', headers: { authorization: 'Bearer test-cron-secret' } })
   expect(r.status, r.text).toBe(200)
@@ -203,12 +205,15 @@ describe('row-level security', () => {
       [B.id],
     )
     await tryInsert('travel_usage', `insert into placement.travel_usage (council_id, day, requests) values ($1, current_date + 1, 1)`, [B.id])
+    await tryInsert('rate_limits', `insert into placement.rate_limits (council_id, bucket, window_start, hits) values ($1, repeat('b', 64), now(), 1)`, [B.id])
     for (const [t, sql] of [
       ['properties', `update placement.properties set body = '{}' where council_id = $1 returning id`],
       ['properties', `delete from placement.properties where council_id = $1 returning id`],
       ['councils', `update placement.councils set revision = revision + 1 where id = $1 returning id`],
       ['members', `update placement.members set role = 'admin' where council_id = $1 returning user_id`],
       ['travel_usage', `update placement.travel_usage set requests = 0 where council_id = $1 returning day`],
+      ['rate_limits', `update placement.rate_limits set hits = 0 where council_id = $1 returning bucket`],
+      ['rate_limits', `delete from placement.rate_limits where council_id = $1 returning bucket`],
       ['reminder_log', `update placement.reminder_log set outcome = 'sent' where council_id = $1 returning id`],
       ['reminder_log', `select placement.record_reminder($1, id, 'sent', null, null) from placement.reminder_log where council_id = $1`],
     ] as const)

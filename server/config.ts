@@ -2,6 +2,8 @@
 // Anything missing means "not configured": every route answers 503 and
 // nothing is read or written. Nothing here falls back to an open default.
 
+import { DEFAULT_LIMITS, type RateLimits } from './limits'
+
 export interface HostedConfig {
   /** Postgres connection as the `placement_api` login role (never the owner or a superuser) */
   databaseUrl: string
@@ -29,6 +31,10 @@ export interface HostedConfig {
   appUrl: string
   /** Local runs only: a stand-in for Resend on this machine. Never honoured on Vercel. */
   resendUrl: string | null
+  /** Request limits (server/limits.ts); each can be lowered or raised by an environment variable */
+  rateLimits: RateLimits
+  /** Where every council's daily anchor is also emailed (the operator's copy outside the database); empty: none */
+  anchorEmailTo: string[]
 }
 
 export type ConfigResult = { ok: true; config: HostedConfig } | { ok: false; missing: string[] }
@@ -41,6 +47,14 @@ function appUrlOf(env: Env): string {
   if (/^https:\/\/[^/\s]+$/.test(set) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(set)) return set
   const prod = (env.VERCEL_PROJECT_PRODUCTION_URL ?? '').trim()
   return prod ? `https://${prod}` : 'https://placement.example (APP_URL is not set)'
+}
+
+const EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/
+
+/** A whole number from the environment within bounds, else the default. */
+function limit(env: Env, name: string, fallback: number, max: number): number {
+  const v = Number((env[name] ?? '').trim() || NaN)
+  return Number.isInteger(v) && v >= 1 && v <= max ? v : fallback
 }
 
 export function readConfig(env: Env): ConfigResult {
@@ -71,6 +85,17 @@ export function readConfig(env: Env): ConfigResult {
       emailFrom: (env.REMINDER_EMAIL_FROM ?? '').trim() || null,
       appUrl: appUrlOf(env),
       resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? '').trim()) ? env.RESEND_API_URL!.trim() : null,
+      rateLimits: {
+        memberPerMinute: limit(env, 'RATE_LIMIT_MEMBER_PER_MINUTE', DEFAULT_LIMITS.memberPerMinute, 100_000),
+        addressPerMinute: limit(env, 'RATE_LIMIT_ADDRESS_PER_MINUTE', DEFAULT_LIMITS.addressPerMinute, 100_000),
+        heavyPerMinute: limit(env, 'RATE_LIMIT_HEAVY_PER_MINUTE', DEFAULT_LIMITS.heavyPerMinute, 100_000),
+        failedAuthPerMinute: limit(env, 'RATE_LIMIT_FAILED_SIGNIN_PER_MINUTE', DEFAULT_LIMITS.failedAuthPerMinute, 100_000),
+      },
+      anchorEmailTo: (env.ANCHOR_EMAIL_TO ?? '')
+        .split(',')
+        .map(x => x.trim())
+        .filter(x => EMAIL.test(x) && x.length <= 320)
+        .slice(0, 5),
     },
   }
 }

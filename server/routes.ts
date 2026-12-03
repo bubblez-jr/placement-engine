@@ -80,6 +80,8 @@ export interface Route {
   light?: boolean
   /** The route changes the supplier list (and seals the change) */
   supplierChange?: boolean
+  /** Expensive (a search, an import, an export, an invitation, publishing): a tighter per-member limit (server/limits.ts) */
+  heavy?: boolean
   /** Searches the handler must load even if they are older than the recent ones */
   searchIds?: (input: Record<string, unknown>) => string[]
   run: (rc: RouteCtx, input: Record<string, unknown>) => Promise<RouteResult>
@@ -169,6 +171,7 @@ export const ROUTES = {
   search: {
     method: 'POST',
     permission: 'run_search',
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdSearch(rc.data, rc.ctx, household(input.household, rc.ctx), {
@@ -290,6 +293,7 @@ export const ROUTES = {
   'publish-policy': {
     method: 'POST',
     permission: 'publish_policy',
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const draft = obj(input.draft, 'draft') as unknown as Ruleset
@@ -307,6 +311,7 @@ export const ROUTES = {
   'publish-subsidy': {
     method: 'POST',
     permission: 'publish_policy',
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdPublishSubsidyTable(rc.data, rc.ctx, obj(input.input, 'input') as unknown as SubsidyImportInput & { equalityNote?: string })
@@ -317,6 +322,7 @@ export const ROUTES = {
   'import-preview': {
     method: 'POST',
     permission: 'edit_properties',
+    heavy: true,
     write: false,
     run: async (rc, input) => ({
       result: await cmdPreviewPropertyImport(rc.data, rc.ctx, { text: str(input.text, 'text', 3_000_000), mode: importMode(input) }),
@@ -326,6 +332,7 @@ export const ROUTES = {
   'import-properties': {
     method: 'POST',
     permission: 'edit_properties',
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdApplyPropertyImport(rc.data, rc.ctx, {
@@ -339,12 +346,14 @@ export const ROUTES = {
   'supplier-preview': {
     method: 'POST',
     permission: 'edit_properties',
+    heavy: true,
     write: false,
     run: async (rc, input) => ({ result: await cmdPreviewSupplierImport(rc.data, rc.ctx, { text: str(input.text, 'text', 200_000) }) }),
   },
   'import-suppliers': {
     method: 'POST',
     permission: 'edit_properties',
+    heavy: true,
     write: true,
     supplierChange: true,
     run: async (rc, input) => {
@@ -364,6 +373,7 @@ export const ROUTES = {
   export: {
     method: 'POST',
     permission: 'export_records',
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdExport(rc.data, rc.ctx, obj(input.req, 'req') as unknown as ExportRequest)
@@ -374,6 +384,7 @@ export const ROUTES = {
   'import-household': {
     method: 'POST',
     permission: 'import_household',
+    heavy: true,
     write: false,
     run: async (rc, input) => ({ result: cmdImportHousehold(rc.data, rc.ctx, str(input.text, 'text', 1_000_000)) }),
   },
@@ -381,6 +392,7 @@ export const ROUTES = {
   verify: {
     method: 'GET',
     permission: 'view_audit_log',
+    heavy: true,
     write: false,
     run: async rc => {
       const rows = await rc.tx.query<{ seq: number; prev_hash: string; row_hash: string; payload: string }>(
@@ -420,6 +432,7 @@ export const ROUTES = {
   'staff-invite': {
     method: 'POST',
     permission: 'manage_staff',
+    heavy: true,
     write: true,
     staffChange: true,
     run: async (rc, input) => {
@@ -485,6 +498,13 @@ export const ROUTES = {
 } satisfies Record<string, Route>
 
 export type RouteName = keyof typeof ROUTES
+
+/**
+ * The scheduled jobs (Vercel cron). Not member routes: they take the cron
+ * secret, never a session, and the handler answers them before the route
+ * table. Listed here so the authorisation tests cover them too.
+ */
+export const CRON_OPS = ['anchor', 'reminders'] as const
 
 /** A member as an administrator sees them: no mfa_exempt flag, which only the database owner sets. */
 export function publicMember(m: MemberRow) {

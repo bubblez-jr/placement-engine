@@ -285,6 +285,76 @@ describe('owners, deactivation, the sender failing, the no-key path, separation'
     expect(sender.sent.length).toBe(n)
   })
 
+  it('a sending address the email service refuses (phase D): one attempt per run, nothing lost, all sent once it is fixed', async () => {
+    const F = await h.council('F')
+    const only = [F.id]
+    const day = firstWorkingDayFrom(70)
+    let tries = 0
+    // Every send fails as Resend does for an unverified domain, until the set-up is fixed.
+    let fixed = false
+    const refusing = {
+      configured: true,
+      async send(m: OutgoingEmail) {
+        tries++
+        if (!fixed) return { ok: false as const, code: 'sender_refused' as const, status: 403 }
+        return sender.send(m)
+      },
+    }
+    const run = () => runReminders(h.deps.db, { ...rc(), sender: refusing }, at(day), { councilIds: only })
+    const first = await run()
+    expect(first.setupFault).toBe('sender_refused')
+    expect(tries, 'the run stops sending at the first refusal').toBe(1)
+    const rows = await logRows(F)
+    expect(rows.length, 'council F has reminders due').toBeGreaterThan(1)
+    expect(rows.every(r => r.outcome === 'failed' && r.detail === 'sender_refused')).toBe(true)
+    // More runs than the ordinary five attempts: still not given up on.
+    for (let i = 0; i < 6; i++) await run()
+    expect(tries).toBe(7)
+    expect((await logRows(F)).every(r => r.outcome === 'failed' && r.detail === 'sender_refused' && r.attempts === 7)).toBe(true)
+    // What the person sees on the Tasks screen says it is the set-up, not them.
+    const m = rows[0].recipient
+    const member = Object.values(F.by).find(x => x.userId === m)!
+    const view = await h.call('my-reminders', member.token)
+    expect((view.body.result as { reminders: ReminderView[] }).reminders[0].status).toMatch(/refused the sending address/)
+    fixed = true
+    const before = sender.sent.length
+    const ok = await run()
+    expect(ok.setupFault).toBe('')
+    expect((await logRows(F)).every(r => r.outcome === 'sent')).toBe(true)
+    expect(sender.sent.length).toBeGreaterThan(before)
+    const n = sender.sent.length
+    await run()
+    expect(sender.sent.length, 'and only once').toBe(n)
+  })
+
+  it('a recipient the email service refuses stays not sent, and does not hold back anyone else’s email', async () => {
+    const G = await h.council('G')
+    const day = firstWorkingDayFrom(80)
+    let first = true
+    const oneBad = {
+      configured: true,
+      async send(m: OutgoingEmail) {
+        if (first) {
+          first = false
+          return { ok: false as const, code: 'address_refused' as const, status: 422 }
+        }
+        return sender.send(m)
+      },
+    }
+    await runReminders(h.deps.db, { ...rc(), sender: oneBad }, at(day), { councilIds: [G.id] })
+    const rows = await logRows(G)
+    const refused = rows.filter(r => r.detail === 'address_refused')
+    expect(refused.length).toBeGreaterThan(0)
+    expect(new Set(refused.map(r => r.recipient)).size).toBe(1)
+    expect(refused.every(r => r.outcome === 'not_sent')).toBe(true)
+    expect(
+      rows.some(r => r.outcome === 'sent'),
+      'the others were sent',
+    ).toBe(true)
+    await runReminders(h.deps.db, { ...rc(), sender: oneBad }, at(day), { councilIds: [G.id] })
+    expect((await logRows(G)).filter(r => r.detail === 'address_refused').every(r => r.attempts === 1)).toBe(true)
+  })
+
   it('two overlapping runs send nothing twice (three at once, against the database)', async () => {
     const E = await h.council('E')
     const only = [E.id]

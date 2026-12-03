@@ -1,6 +1,6 @@
 import { OccupancyConflictError } from '../src/engine/occupancy'
 import { PermissionError } from '../src/engine/permissions'
-import { ValidationError } from '../src/engine/validate'
+import { RefusedError, ValidationError } from '../src/engine/validate'
 import { FactsChangedError } from '../src/engine/referenceImport'
 import type { Issue } from '../src/engine/types'
 import { AuthError } from './auth'
@@ -20,6 +20,7 @@ export type ErrorCode =
   | 'method_not_allowed'
   | 'bad_request'
   | 'too_large'
+  | 'rate_limited'
   | AuthError['code']
   | 'forbidden'
   | 'invalid'
@@ -73,7 +74,8 @@ export function toErrorBody(e: unknown): { status: number; body: ErrorBody } {
       status: 409,
       body: { ok: false, code: 'conflict', message: 'Someone else saved a change at the same moment. Nothing of yours was saved: try again.' },
     }
-  // A plain Error from a command carries a message written for the officer ("This task is already done.").
-  if (e instanceof Error && e.constructor === Error) return { status: 400, body: { ok: false, code: 'refused', message: e.message } }
+  // A command's refusal carries a message written for the officer ("This task is already done.").
+  if (e instanceof RefusedError) return { status: 400, body: { ok: false, code: 'refused', message: e.message } }
+  // Anything else (a database or network failure, a bug) says nothing about what went wrong: its message could name internals.
   return { status: 500, body: { ok: false, code: 'server_error', message: 'Something went wrong on the server. Nothing was saved.' } }
 }

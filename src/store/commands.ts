@@ -49,7 +49,7 @@ import type {
   StaffUser,
   TaskOwner,
 } from '../engine/types'
-import { ValidationError, type OpenCase } from '../engine/validate'
+import { RefusedError, ValidationError, type OpenCase } from '../engine/validate'
 import { brmaCounts, validateSubsidyImport, type SubsidyImportInput } from '../engine/subsidyTable'
 import { parseHouseholdImport, type HouseholdImport } from '../engine/householdImport'
 import { validateHousehold } from '../engine/validate'
@@ -131,14 +131,14 @@ export function occupancyNow(d: AppData, now: IsoDateTime) {
 
 function decisionAt(d: AppData, seq: number): DecisionRecord {
   const rec = decisionRecords(d.chain).find(r => r.seq === seq)
-  if (!rec) throw new Error(`Decision #${seq} not found.`)
+  if (!rec) throw new RefusedError(`Decision #${seq} not found.`)
   return rec
 }
 
 function livePlacement(d: AppData, seq: number, now: IsoDateTime): { rec: DecisionRecord; p: Placement } {
   const rec = decisionAt(d, seq)
   const p = placementOf(d.chain, rec, now)
-  if (!p) throw new Error(`Decision #${seq} placed nobody, so there is no placement to act on.`)
+  if (!p) throw new RefusedError(`Decision #${seq} placed nobody, so there is no placement to act on.`)
   return { rec, p }
 }
 
@@ -229,21 +229,22 @@ export async function cmdDecide(
 ): Promise<{ data: AppData; record: ChainRecord<DecisionSnapshotV2> }> {
   assertCan(ctx.user, 'record_decision')
   const search = d.searches.find(s => s.id === searchId)
-  if (!search) throw new Error('This search is no longer held in this browser. Run the search again.')
+  if (!search) throw new RefusedError('This search is no longer held in this browser. Run the search again.')
   const already = decisionRecords(d.chain).find(r => r.snapshot.search.id === searchId)
-  if (already) throw new Error(`A decision for this search is already sealed as record #${already.seq}. A later fact is a new record, not a second decision.`)
+  if (already)
+    throw new RefusedError(`A decision for this search is already sealed as record #${already.seq}. A later fact is a new record, not a second decision.`)
   const rs = d.rulesets.find(r => r.hash === search.rulesetHash) ?? d.rulesets.find(r => r.version === search.rulesetVersion)
-  if (!rs) throw new Error('The policy version this search used is no longer held. Run the search again.')
+  if (!rs) throw new RefusedError('The policy version this search used is no longer held. Run the search again.')
   const chosen = input.chosenPropertyId ? d.properties.find(p => p.id === input.chosenPropertyId) : undefined
   const issues = validateDecision(search, input, { property: chosen, ruleset: rs, owners: placementOwners(d) })
   if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
-  if (input.outcome !== 'no_suitable' && !chosen) throw new Error('This property is no longer in the inventory. Run the search again.')
+  if (input.outcome !== 'no_suitable' && !chosen) throw new RefusedError('This property is no longer in the inventory. Run the search again.')
 
   // A move is still a move only while the household is where it was, and only one move can be live.
   if (search.transferFrom && input.outcome !== 'no_suitable') {
     const placements = placementsFrom(d.chain, ctx.now)
     const blocked = transferDecisionBlock(placements.find(p => p.seq === search.transferFrom!.seq) ?? null, placements)
-    if (blocked) throw new Error(blocked)
+    if (blocked) throw new RefusedError(blocked)
   }
 
   // The search may be minutes old: check the property is still free right now.
@@ -330,10 +331,10 @@ export async function cmdUpdateConsent(
 ): Promise<{ data: AppData; record: ChainRecord<PlacementEvent> }> {
   assertCan(ctx.user, 'record_consent')
   const rec = decisionRecords(d.chain).find(r => r.seq === seq)
-  if (!rec) throw new Error(`Decision #${seq} not found.`)
+  if (!rec) throw new RefusedError(`Decision #${seq} not found.`)
   const h = rec.snapshot.search.household
   if (!rec.snapshot.decision.chosenPropertyId || !hasChildren(h))
-    throw new Error('Consent to notify school and health services applies only to a placement of a household with children.')
+    throw new RefusedError('Consent to notify school and health services applies only to a placement of a household with children.')
   const issues = validateConsent(input, h)
   if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
   const actor = actorRef(ctx.user!)
@@ -471,8 +472,8 @@ export async function cmdPlaceOutOfHours(d: AppData, ctx: CommandCtx, seq: numbe
 
 function openTask(d: AppData, ctx: CommandCtx, taskId: string): Task {
   const task = tasksFrom(d.chain, d.properties, activeRulesetOf(d), ctx.now).find(t => t.id === taskId)
-  if (!task) throw new Error('This task no longer exists: what triggered it has changed.')
-  if (task.status !== 'open') throw new Error(`This task is already ${task.status === 'done' ? 'done' : 'cancelled'}.`)
+  if (!task) throw new RefusedError('This task no longer exists: what triggered it has changed.')
+  if (task.status !== 'open') throw new RefusedError(`This task is already ${task.status === 'done' ? 'done' : 'cancelled'}.`)
   return task
 }
 
@@ -485,7 +486,7 @@ function taskAbout(d: AppData, task: Task): { rec: DecisionRecord } | { property
 export async function cmdCompleteTask(d: AppData, ctx: CommandCtx, taskId: string, input: { evidence?: string; reference?: string }) {
   const task = openTask(d, ctx, taskId)
   assertCan(ctx.user, 'complete_task', task.owner.kind === 'user' ? { taskOwnerUserId: task.owner.userId } : { taskOwnerRole: task.owner.role })
-  if (task.closesBy === 'approval') throw new Error('This task closes when a manager approves or rejects the exception.')
+  if (task.closesBy === 'approval') throw new RefusedError('This task closes when a manager approves or rejects the exception.')
   const issues = validateCompletion(input)
   if (issues.length) throw new ValidationError(issues)
   return appendEvent(d, ctx, taskAbout(d, task), {
@@ -520,7 +521,7 @@ export async function cmdReassignTask(d: AppData, ctx: CommandCtx, taskId: strin
 export async function cmdCancelTask(d: AppData, ctx: CommandCtx, taskId: string, input: { reason?: string }) {
   assertCan(ctx.user, 'cancel_task')
   const task = openTask(d, ctx, taskId)
-  if (task.closesBy === 'approval') throw new Error('An approval cannot be cancelled: approve or reject the exception.')
+  if (task.closesBy === 'approval') throw new RefusedError('An approval cannot be cancelled: approve or reject the exception.')
   const issues = validateCancel(input.reason)
   if (issues.length) throw new ValidationError(issues)
   return appendEvent(d, ctx, taskAbout(d, task), { type: 'task_cancelled', taskId, title: task.title, reason: input.reason!.trim() })
@@ -809,7 +810,7 @@ export async function cmdApplySupplierImport(
 
 export function cmdConfirmAvailability(d: AppData, ctx: CommandCtx, propertyId: string): AppData {
   assertCan(ctx.user, 'confirm_availability')
-  if (!d.properties.some(p => p.id === propertyId)) throw new Error('Property not found.')
+  if (!d.properties.some(p => p.id === propertyId)) throw new RefusedError('Property not found.')
   return {
     ...d,
     properties: d.properties.map(p => (p.id === propertyId ? { ...p, availabilityConfirmedAt: ctx.now, availabilityConfirmedBy: ctx.user!.name } : p)),
@@ -896,7 +897,7 @@ export async function cmdExport(
   let content: string | null = null
   let hash: string
   if (req.format === 'audit_pdf') {
-    if (!/^[0-9a-f]{64}$/.test(req.contentSha256)) throw new Error('The PDF’s fingerprint is missing.')
+    if (!/^[0-9a-f]{64}$/.test(req.contentSha256)) throw new RefusedError('The PDF’s fingerprint is missing.')
     hash = req.contentSha256
   } else {
     content = req.format === 'decision_json' ? decisionJson(rec) : caseNoteText(d.chain, rec, ctx.now)

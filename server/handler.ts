@@ -6,9 +6,11 @@ import type { CommandCtx } from '../src/store/commands'
 import type { AppData } from '../src/store/data'
 import { AuthError, bearer, remoteKeys, verifyAccessToken } from './auth'
 import { readConfig, type Env, type HostedConfig } from './config'
-import { asAnchor, asCaller, createDb, type Db } from './db'
+import { asCaller, createDb, type Db } from './db'
 import { ApiError, toErrorBody, type ErrorBody } from './errors'
-import { routeFor, type RouteCtx } from './routes'
+import { CRON_OPS, routeFor, type RouteCtx } from './routes'
+import { clientAddress, failedAuthCounter, retryAfter, takeRequest, type FailedAuthCounter } from './limits'
+import { anchorLine, mailAnchors, takeAnchors } from './anchor'
 import { supabaseStaffAdmin, type StaffAdmin } from './staff'
 import { councilRow, loadCouncil, memberRow, persistChange, staffUser, type HostedState } from './state'
 import { serverTravel, type ServerTravel } from './travel'
@@ -37,6 +39,8 @@ export interface Deps {
   sender: EmailSender
   /** How long a command may spend sending urgent reminders after it has committed */
   urgentBudgetMs?: number
+  /** Failed sign-ins per address, counted in this instance's memory before any database work */
+  failedAuth?: FailedAuthCounter
 }
 
 export const MAX_BODY_BYTES = 4_000_000
@@ -55,6 +59,7 @@ export function liveDeps(env: Env): Deps | { missing: string[] } {
     travel: serverTravel(env),
     staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
     sender: resendSender({ apiKey: r.config.resendApiKey, from: r.config.emailFrom, url: r.config.resendUrl }),
+    failedAuth: failedAuthCounter(r.config.rateLimits.failedAuthPerMinute),
     now: () => new Date(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),
   }
@@ -69,8 +74,25 @@ function sameText(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
-const HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
-const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: HEADERS })
+/** Every API answer: JSON, never cached or sniffed as anything else, never framed, and nothing else loaded by it. */
+export const API_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
+}
+const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { ...API_HEADERS, ...extra } })
+
+/** Raised when a request goes over a limit: answered 429 with Retry-After. */
+class LimitError extends ApiError {
+  readonly retryAfter: number
+  constructor(retryAfter: number) {
+    super(429, 'rate_limited', 'Too many requests in a short time. Wait a minute, then try again. Nothing was saved.')
+    this.retryAfter = retryAfter
+  }
+}
 
 function searchIdFactory(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(6))
@@ -106,18 +128,24 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
   const started = Date.now()
   const url = new URL(req.url, 'http://local')
   const op = url.searchParams.get('op')
-  const done = (status: number, body: unknown, code: string) => {
-    if ('log' in deps) deps.log('api', { op: op ?? '', status, code, ms: Date.now() - started })
-    return json(status, body)
+  const done = (status: number, body: unknown, code: string, extra: Record<string, string> = {}) => {
+    if ('log' in deps) deps.log('api', { op: (op ?? '').slice(0, 40), status, code, ms: Date.now() - started })
+    return json(status, body, extra)
   }
   if (!('config' in deps))
     return done(503, { ok: false, code: 'not_configured', message: 'Hosted mode is not set up on this deployment.' } satisfies ErrorBody, 'not_configured')
 
-  // The scheduled reminder run: Vercel cron, the same secret; as placement_reminder, which can only call its four functions.
-  if (op === 'reminders') {
+  // The scheduled jobs (Vercel cron): authenticated by their own secret, never a member's token; GET only, as Vercel sends.
+  // A cron secret is not a session: it opens these two jobs and nothing else (bearer() refuses it as a token).
+  if (op && (CRON_OPS as readonly string[]).includes(op)) {
     const secret = deps.config.cronSecret
     if (!secret || !sameText(req.headers.get('authorization') ?? '', `Bearer ${secret}`))
       return done(401, { ok: false, code: 'invalid_token', message: 'Not allowed.' } satisfies ErrorBody, 'invalid_token')
+    if (req.method !== 'GET') return done(405, { ok: false, code: 'method_not_allowed', message: 'Use GET.' } satisfies ErrorBody, 'method_not_allowed')
+  }
+
+  // The scheduled reminder run: as placement_reminder, which can only call its four functions.
+  if (op === 'reminders') {
     try {
       const counts = await runReminders(deps.db, { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log }, deps.now().toISOString())
       return done(200, { ok: true, emailConfigured: deps.sender.configured, ...counts }, 'ok')
@@ -127,14 +155,24 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
     }
   }
 
-  // The daily anchor: Vercel cron, authenticated by its own secret, not a member's token.
+  // The daily anchor, as placement_anchor; then its copies outside the database: this answer, the log, and email.
   if (op === 'anchor') {
-    const secret = deps.config.cronSecret
-    if (!secret || !sameText(req.headers.get('authorization') ?? '', `Bearer ${secret}`))
-      return done(401, { ok: false, code: 'invalid_token', message: 'Not allowed.' } satisfies ErrorBody, 'invalid_token')
     try {
-      const n = await asAnchor(deps.db)
-      return done(200, { ok: true, anchored: n }, 'ok')
+      const anchors = await takeAnchors(deps.db)
+      // One log line per council: the council id, record number and hash, so the platform's log holds a copy too.
+      for (const a of anchors) deps.log('anchor', { line: anchorLine(a) })
+      const mailed = await mailAnchors(anchors, deps.config.anchorEmailTo, deps.sender, ukDate(deps.now().toISOString()))
+      deps.log('anchor-email', { sent: mailed.sent, failed: mailed.failed, codes: mailed.codes.join(',') })
+      return done(
+        200,
+        {
+          ok: true,
+          anchored: anchors.length,
+          anchors: anchors.map(a => ({ councilId: a.councilId, seq: a.seq, rowHash: a.rowHash, anchoredAt: a.anchoredAt, line: anchorLine(a) })),
+          emailed: mailed,
+        },
+        'ok',
+      )
     } catch (e) {
       const { status, body } = toErrorBody(e)
       return done(status, body, body.code)
@@ -150,16 +188,36 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
   let after: { councilId: string; name: string; data: HostedState['data']; now: string } | null = null
   let claimsSeen: Record<string, unknown> | null = null
   let basis: number | null = null
+  const address = clientAddress(req)
   try {
+    // An address that keeps failing to sign in is turned away before any work (this instance's count, no database).
+    if (deps.failedAuth?.blocked(address, Date.now())) throw new LimitError(retryAfter(Date.now()))
     // Who is asking, before anything else is read.
-    const verified = await verifyAccessToken(bearer(req), {
-      keys: deps.keys,
-      issuer: deps.config.issuer,
-      audience: deps.config.audience,
-      currentDate: deps.now(),
-    })
+    let verified: Awaited<ReturnType<typeof verifyAccessToken>>
+    try {
+      verified = await verifyAccessToken(bearer(req), {
+        keys: deps.keys,
+        issuer: deps.config.issuer,
+        audience: deps.config.audience,
+        currentDate: deps.now(),
+      })
+    } catch (e) {
+      deps.failedAuth?.fail(address, Date.now())
+      throw e
+    }
     if (verified.aal !== 'aal2' && !deps.config.allowNoMfa) throw new AuthError('mfa_required', 'Finish signing in with your authenticator app code.')
     claimsSeen = verified.claims
+
+    // Count the request (its own small transaction, so a refused command still counts): per member, per address, and the
+    // expensive routes per member. Only for an active member with two-step verification; anyone else is refused below.
+    const at = deps.now()
+    const hit = await asCaller(deps.db, { claims: verified.claims, write: true }, tx =>
+      takeRequest(tx, { userId: verified.userId, address, heavy: !!route.heavy }, deps.config.rateLimits, at),
+    )
+    if (hit) {
+      deps.log('limit', { op: (op ?? '').slice(0, 40), limit: hit })
+      throw new LimitError(retryAfter(at.getTime()))
+    }
 
     const body = route.method === 'POST' ? await readBody(req) : {}
     basis = Number.isInteger(body.basis) ? (body.basis as number) : null
@@ -247,6 +305,6 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
     // Refused because the facts changed since the screen was loaded: say so, so the screen reloads.
     if (basis !== null && revisionSeen !== null && revisionSeen > basis && ['invalid', 'taken', 'refused', 'conflict', 'stale'].includes(body.code))
       body.stale = true
-    return done(status, body, body.code)
+    return done(status, body, body.code, e instanceof LimitError ? { 'Retry-After': String(e.retryAfter) } : {})
   }
 }

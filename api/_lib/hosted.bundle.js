@@ -241,12 +241,57 @@ async function verifyAccessToken(token, opts) {
   return { userId: p.sub.toLowerCase(), aal: typeof p.aal === "string" ? p.aal : "", claims: p };
 }
 
+// server/limits.ts
+var DEFAULT_LIMITS = { memberPerMinute: 120, addressPerMinute: 600, heavyPerMinute: 20, failedAuthPerMinute: 30 };
+var WINDOW_SECONDS = 60;
+function clientAddress(req) {
+  return (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim().slice(0, 100) || req.headers.get("x-real-ip")?.slice(0, 100) || "unknown";
+}
+function retryAfter(nowMs) {
+  return Math.max(1, WINDOW_SECONDS - Math.floor(nowMs / 1e3) % WINDOW_SECONDS);
+}
+async function takeRequest(tx, who, limits, at) {
+  const buckets = [
+    ["member", `member:${who.userId}`, limits.memberPerMinute],
+    ["address", `address:${who.address}`, limits.addressPerMinute]
+  ];
+  if (who.heavy) buckets.push(["heavy", `heavy:${who.userId}`, limits.heavyPerMinute]);
+  const r = await tx.query("select placement.rate_take($1::text[], $2::int[], $3, $4) as over", [
+    buckets.map((b) => b[1]),
+    buckets.map((b) => b[2]),
+    WINDOW_SECONDS,
+    at.toISOString()
+  ]);
+  const over = r.rows[0]?.over ?? 0;
+  return over > 0 ? buckets[over - 1][0] : null;
+}
+function failedAuthCounter(perMinute) {
+  const seen = /* @__PURE__ */ new Map();
+  const recent = (a, now) => (seen.get(a) ?? []).filter((t2) => t2 > now - 6e4);
+  return {
+    blocked: (a, now) => recent(a, now).length >= perMinute,
+    fail(a, now) {
+      const r = recent(a, now);
+      r.push(now);
+      seen.set(a, r);
+      if (seen.size > 5e3) {
+        for (const [k, v] of seen) if (!v.some((t2) => t2 > now - 6e4)) seen.delete(k);
+      }
+    }
+  };
+}
+
 // server/config.ts
 function appUrlOf(env) {
   const set = (env.APP_URL ?? "").trim().replace(/\/+$/, "");
   if (/^https:\/\/[^/\s]+$/.test(set) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(set)) return set;
   const prod = (env.VERCEL_PROJECT_PRODUCTION_URL ?? "").trim();
   return prod ? `https://${prod}` : "https://placement.example (APP_URL is not set)";
+}
+var EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/;
+function limit(env, name, fallback, max) {
+  const v = Number((env[name] ?? "").trim() || NaN);
+  return Number.isInteger(v) && v >= 1 && v <= max ? v : fallback;
 }
 function readConfig(env) {
   const missing = [];
@@ -275,7 +320,14 @@ function readConfig(env) {
       resendApiKey: (env.RESEND_API_KEY ?? "").trim() || null,
       emailFrom: (env.REMINDER_EMAIL_FROM ?? "").trim() || null,
       appUrl: appUrlOf(env),
-      resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? "").trim()) ? env.RESEND_API_URL.trim() : null
+      resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? "").trim()) ? env.RESEND_API_URL.trim() : null,
+      rateLimits: {
+        memberPerMinute: limit(env, "RATE_LIMIT_MEMBER_PER_MINUTE", DEFAULT_LIMITS.memberPerMinute, 1e5),
+        addressPerMinute: limit(env, "RATE_LIMIT_ADDRESS_PER_MINUTE", DEFAULT_LIMITS.addressPerMinute, 1e5),
+        heavyPerMinute: limit(env, "RATE_LIMIT_HEAVY_PER_MINUTE", DEFAULT_LIMITS.heavyPerMinute, 1e5),
+        failedAuthPerMinute: limit(env, "RATE_LIMIT_FAILED_SIGNIN_PER_MINUTE", DEFAULT_LIMITS.failedAuthPerMinute, 1e5)
+      },
+      anchorEmailTo: (env.ANCHOR_EMAIL_TO ?? "").split(",").map((x) => x.trim()).filter((x) => EMAIL.test(x) && x.length <= 320).slice(0, 5)
     }
   };
 }
@@ -321,22 +373,6 @@ async function asCaller(db, caller, fn) {
     return out;
   } catch (e) {
     if (open) await client.query("rollback").catch(() => void 0);
-    throw e;
-  } finally {
-    client.release();
-  }
-}
-async function asAnchor(db) {
-  const client = await db.connect();
-  try {
-    await checkConnection(client);
-    await client.query("begin");
-    await client.query("set local role placement_anchor");
-    const r = await client.query("select placement.anchor_heads() as n");
-    await client.query("commit");
-    return r.rows[0].n;
-  } catch (e) {
-    await client.query("rollback").catch(() => void 0);
     throw e;
   } finally {
     client.release();
@@ -501,6 +537,12 @@ function needSentence(n) {
 var CASE_REF_MAX = 40;
 var MAX_STAY_NIGHTS = 730;
 var ZONE_RADIUS_KM = { min: 0.1, max: 50 };
+var RefusedError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "RefusedError";
+  }
+};
 var ValidationError = class extends Error {
   issues;
   constructor(issues) {
@@ -1033,7 +1075,7 @@ function toErrorBody(e) {
       status: 409,
       body: { ok: false, code: "conflict", message: "Someone else saved a change at the same moment. Nothing of yours was saved: try again." }
     };
-  if (e instanceof Error && e.constructor === Error) return { status: 400, body: { ok: false, code: "refused", message: e.message } };
+  if (e instanceof RefusedError) return { status: 400, body: { ok: false, code: "refused", message: e.message } };
   return { status: 500, body: { ok: false, code: "server_error", message: "Something went wrong on the server. Nothing was saved." } };
 }
 
@@ -1456,14 +1498,14 @@ function validateSixWeekPlan(input, ctx) {
   if ((e.reasonText ?? "").trim().length < EMERGENCY_TEXT_MIN_CHARS)
     error("emergency-reasonText", `Explain the emergency in your own words (at least ${EMERGENCY_TEXT_MIN_CHARS} characters).`);
   const m = input.moveOnPlan ?? {};
-  const limit = bnbLimitDays(ctx.ruleset);
-  const lastDay = isRealDate(input.startDate) ? addDays(input.startDate, limit) : null;
+  const limit2 = bnbLimitDays(ctx.ruleset);
+  const lastDay = isRealDate(input.startDate) ? addDays(input.startDate, limit2) : null;
   if (!isRealDate(m.targetDate)) error("moveon-targetDate", "Enter the date the family should move on by.");
   else if (isRealDate(input.startDate) && m.targetDate < input.startDate) error("moveon-targetDate", "The move-on date cannot be before the placement starts.");
   else if (lastDay && m.targetDate > lastDay)
     error(
       "moveon-targetDate",
-      `The move-on date must be no later than ${formatDate(lastDay)}, the end of the ${limit / 7}-week limit counted from the planned start (provisional: it is counted from the move-in once that is recorded).`
+      `The move-on date must be no later than ${formatDate(lastDay)}, the end of the ${limit2 / 7}-week limit counted from the planned start (provisional: it is counted from the move-in once that is recorded).`
     );
   if (!m.route || !(m.route in MOVE_ON_ROUTE_LABEL)) error("moveon-route", "Choose the route being pursued for the move.");
   else if (m.route === "other" && (m.routeNote ?? "").trim().length < 5) error("moveon-routeNote", "Describe the route being pursued.");
@@ -2447,8 +2489,8 @@ function termsRows(r, chain) {
         "Move-on plan",
         `Move by ${formatDate(p.moveOnPlan.targetDate)} to ${MOVE_ON_ROUTE_LABEL[p.moveOnPlan.route].toLowerCase()}${p.moveOnPlan.routeNote ? ` (${p.moveOnPlan.routeNote})` : ""}. Owner: ${p.moveOnPlan.owner.name}.`
       ]);
-    const limit = sixWeekLimitOf(chain, r);
-    if (limit) rows.push(["Six-week limit", `${sixWeekLimitText(limit)}. Worked out from the records, not sealed with the decision.`]);
+    const limit2 = sixWeekLimitOf(chain, r);
+    if (limit2) rows.push(["Six-week limit", `${sixWeekLimitText(limit2)}. Worked out from the records, not sealed with the decision.`]);
   }
   return rows;
 }
@@ -4287,13 +4329,13 @@ function occupancyNow(d, now) {
 }
 function decisionAt(d, seq) {
   const rec = decisionRecords(d.chain).find((r) => r.seq === seq);
-  if (!rec) throw new Error(`Decision #${seq} not found.`);
+  if (!rec) throw new RefusedError(`Decision #${seq} not found.`);
   return rec;
 }
 function livePlacement(d, seq, now) {
   const rec = decisionAt(d, seq);
   const p = placementOf(d.chain, rec, now);
-  if (!p) throw new Error(`Decision #${seq} placed nobody, so there is no placement to act on.`);
+  if (!p) throw new RefusedError(`Decision #${seq} placed nobody, so there is no placement to act on.`);
   return { rec, p };
 }
 async function appendEvent(d, ctx, about, body) {
@@ -4359,19 +4401,20 @@ async function cmdSearch(d, ctx, household2, opts) {
 async function cmdDecide(d, ctx, searchId, input, review) {
   assertCan(ctx.user, "record_decision");
   const search = d.searches.find((s) => s.id === searchId);
-  if (!search) throw new Error("This search is no longer held in this browser. Run the search again.");
+  if (!search) throw new RefusedError("This search is no longer held in this browser. Run the search again.");
   const already = decisionRecords(d.chain).find((r) => r.snapshot.search.id === searchId);
-  if (already) throw new Error(`A decision for this search is already sealed as record #${already.seq}. A later fact is a new record, not a second decision.`);
+  if (already)
+    throw new RefusedError(`A decision for this search is already sealed as record #${already.seq}. A later fact is a new record, not a second decision.`);
   const rs = d.rulesets.find((r) => r.hash === search.rulesetHash) ?? d.rulesets.find((r) => r.version === search.rulesetVersion);
-  if (!rs) throw new Error("The policy version this search used is no longer held. Run the search again.");
+  if (!rs) throw new RefusedError("The policy version this search used is no longer held. Run the search again.");
   const chosen = input.chosenPropertyId ? d.properties.find((p) => p.id === input.chosenPropertyId) : void 0;
   const issues = validateDecision(search, input, { property: chosen, ruleset: rs, owners: placementOwners(d) });
   if (issues.some((i) => i.severity === "error")) throw new ValidationError(issues);
-  if (input.outcome !== "no_suitable" && !chosen) throw new Error("This property is no longer in the inventory. Run the search again.");
+  if (input.outcome !== "no_suitable" && !chosen) throw new RefusedError("This property is no longer in the inventory. Run the search again.");
   if (search.transferFrom && input.outcome !== "no_suitable") {
     const placements = placementsFrom(d.chain, ctx.now);
     const blocked = transferDecisionBlock(placements.find((p) => p.seq === search.transferFrom.seq) ?? null, placements);
-    if (blocked) throw new Error(blocked);
+    if (blocked) throw new RefusedError(blocked);
   }
   const plannedEnd = addDays(input.startDate, search.household.expectedNights);
   if (chosen && input.outcome !== "no_suitable") {
@@ -4444,10 +4487,10 @@ async function cmdDecide(d, ctx, searchId, input, review) {
 async function cmdUpdateConsent(d, ctx, seq, input) {
   assertCan(ctx.user, "record_consent");
   const rec = decisionRecords(d.chain).find((r) => r.seq === seq);
-  if (!rec) throw new Error(`Decision #${seq} not found.`);
+  if (!rec) throw new RefusedError(`Decision #${seq} not found.`);
   const h = rec.snapshot.search.household;
   if (!rec.snapshot.decision.chosenPropertyId || !hasChildren(h))
-    throw new Error("Consent to notify school and health services applies only to a placement of a household with children.");
+    throw new RefusedError("Consent to notify school and health services applies only to a placement of a household with children.");
   const issues = validateConsent(input, h);
   if (issues.some((i) => i.severity === "error")) throw new ValidationError(issues);
   const actor = actorRef(ctx.user);
@@ -4552,8 +4595,8 @@ async function cmdPlaceOutOfHours(d, ctx, seq, input) {
 }
 function openTask(d, ctx, taskId) {
   const task = tasksFrom(d.chain, d.properties, activeRulesetOf(d), ctx.now).find((t2) => t2.id === taskId);
-  if (!task) throw new Error("This task no longer exists: what triggered it has changed.");
-  if (task.status !== "open") throw new Error(`This task is already ${task.status === "done" ? "done" : "cancelled"}.`);
+  if (!task) throw new RefusedError("This task no longer exists: what triggered it has changed.");
+  if (task.status !== "open") throw new RefusedError(`This task is already ${task.status === "done" ? "done" : "cancelled"}.`);
   return task;
 }
 function taskAbout(d, task) {
@@ -4563,7 +4606,7 @@ function taskAbout(d, task) {
 async function cmdCompleteTask(d, ctx, taskId, input) {
   const task = openTask(d, ctx, taskId);
   assertCan(ctx.user, "complete_task", task.owner.kind === "user" ? { taskOwnerUserId: task.owner.userId } : { taskOwnerRole: task.owner.role });
-  if (task.closesBy === "approval") throw new Error("This task closes when a manager approves or rejects the exception.");
+  if (task.closesBy === "approval") throw new RefusedError("This task closes when a manager approves or rejects the exception.");
   const issues = validateCompletion(input);
   if (issues.length) throw new ValidationError(issues);
   return appendEvent(d, ctx, taskAbout(d, task), {
@@ -4591,7 +4634,7 @@ async function cmdReassignTask(d, ctx, taskId, input) {
 async function cmdCancelTask(d, ctx, taskId, input) {
   assertCan(ctx.user, "cancel_task");
   const task = openTask(d, ctx, taskId);
-  if (task.closesBy === "approval") throw new Error("An approval cannot be cancelled: approve or reject the exception.");
+  if (task.closesBy === "approval") throw new RefusedError("An approval cannot be cancelled: approve or reject the exception.");
   const issues = validateCancel(input.reason);
   if (issues.length) throw new ValidationError(issues);
   return appendEvent(d, ctx, taskAbout(d, task), { type: "task_cancelled", taskId, title: task.title, reason: input.reason.trim() });
@@ -4792,7 +4835,7 @@ async function cmdApplySupplierImport(d, ctx, input) {
 }
 function cmdConfirmAvailability(d, ctx, propertyId) {
   assertCan(ctx.user, "confirm_availability");
-  if (!d.properties.some((p) => p.id === propertyId)) throw new Error("Property not found.");
+  if (!d.properties.some((p) => p.id === propertyId)) throw new RefusedError("Property not found.");
   return {
     ...d,
     properties: d.properties.map((p) => p.id === propertyId ? { ...p, availabilityConfirmedAt: ctx.now, availabilityConfirmedBy: ctx.user.name } : p),
@@ -4832,7 +4875,7 @@ async function cmdExport(d, ctx, req) {
   let content = null;
   let hash;
   if (req.format === "audit_pdf") {
-    if (!/^[0-9a-f]{64}$/.test(req.contentSha256)) throw new Error("The PDF\u2019s fingerprint is missing.");
+    if (!/^[0-9a-f]{64}$/.test(req.contentSha256)) throw new RefusedError("The PDF\u2019s fingerprint is missing.");
     hash = req.contentSha256;
   } else {
     content = req.format === "decision_json" ? decisionJson(rec) : caseNoteText(d.chain, rec, ctx.now);
@@ -5529,10 +5572,22 @@ function reminderEmail(items, ctx) {
 
 // server/email.ts
 var RESEND_URL = "https://api.resend.com/emails";
-var RETRYABLE = /* @__PURE__ */ new Set(["rejected_key", "rate_limited", "provider_error", "timeout", "network", "bad_response"]);
+var RETRYABLE = /* @__PURE__ */ new Set([
+  "rejected_key",
+  "sender_refused",
+  "request_refused",
+  "rate_limited",
+  "provider_error",
+  "timeout",
+  "network",
+  "bad_response"
+]);
+var CONFIG_FAULTS = /* @__PURE__ */ new Set(["rejected_key", "sender_refused"]);
 var SEND_FAILURE_TEXT = {
   not_configured: "not sent: email is not configured",
-  rejected_key: "not sent yet: the email service did not accept the key (will retry)",
+  rejected_key: "not sent yet: the email service did not accept the key (an administrator must check the email settings; will retry)",
+  sender_refused: "not sent yet: the email service refused the sending address (an administrator must check the email settings; will retry)",
+  request_refused: "not sent yet: the email service refused the message (will retry)",
   rate_limited: "not sent yet: the email service asked us to slow down (will retry)",
   address_refused: "not sent: the email service refused the address",
   provider_error: "not sent yet: the email service had a problem (will retry)",
@@ -5540,6 +5595,18 @@ var SEND_FAILURE_TEXT = {
   network: "not sent yet: the email service could not be reached (will retry)",
   bad_response: "not sent yet: the email service answered in an unexpected way (will retry)"
 };
+function classifyRefusal(status, body) {
+  const b = body && typeof body === "object" ? body : {};
+  const name = typeof b.name === "string" ? b.name.toLowerCase() : "";
+  const message = typeof b.message === "string" ? b.message.slice(0, 500) : "";
+  const aboutSender = name === "invalid_from_address" || /`from`|\bfrom\b (field|address)|domain|not verified|verify/i.test(message) || /testing emails/i.test(message);
+  const aboutKey = name === "invalid_api_key" || name === "missing_api_key" || name === "restricted_api_key" || /api key/i.test(message);
+  const aboutRecipient = /`to`|\bto\b field|recipient|suppress|bounce/i.test(message);
+  if (aboutRecipient) return status === 401 || status === 403 ? "request_refused" : "address_refused";
+  if (aboutSender) return "sender_refused";
+  if (status === 401 || status === 403 || aboutKey) return "rejected_key";
+  return "request_refused";
+}
 function resendRequest(from, msg) {
   const body = { from, to: [msg.to], subject: msg.subject, text: msg.text, html: msg.html };
   return { url: RESEND_URL, body, init: { method: "POST", headers: {}, body: JSON.stringify(body) } };
@@ -5569,9 +5636,16 @@ function resendSender(cfg) {
       } finally {
         clearTimeout(timer);
       }
-      if (res.status === 401 || res.status === 403) return { ok: false, code: "rejected_key", status: res.status };
       if (res.status === 429) return { ok: false, code: "rate_limited", status: 429 };
-      if (res.status === 422 || res.status === 400) return { ok: false, code: "address_refused", status: res.status };
+      if (res.status === 401 || res.status === 403 || res.status === 422 || res.status === 400) {
+        let refusal2 = null;
+        try {
+          refusal2 = JSON.parse((await res.text()).slice(0, 1e4));
+        } catch {
+          refusal2 = null;
+        }
+        return { ok: false, code: classifyRefusal(res.status, refusal2), status: res.status };
+      }
       if (res.status < 200 || res.status >= 300) return { ok: false, code: "provider_error", status: res.status };
       let json3 = null;
       try {
@@ -5586,7 +5660,7 @@ function resendSender(cfg) {
 }
 
 // server/reminders.ts
-var zero = () => ({ councils: 0, planned: 0, claimed: 0, emails: 0, sent: 0, failed: 0, notSent: 0 });
+var zero = () => ({ councils: 0, planned: 0, claimed: 0, emails: 0, sent: 0, failed: 0, notSent: 0, setupFault: "" });
 async function deliver(store, planned, members, council, rc, counts, deadline) {
   const byPerson = /* @__PURE__ */ new Map();
   for (const p of planned) {
@@ -5612,6 +5686,11 @@ async function deliver(store, planned, members, council, rc, counts, deadline) {
       counts.failed += ids.length;
       continue;
     }
+    if (counts.setupFault) {
+      await record("failed", counts.setupFault, null);
+      counts.failed += ids.length;
+      continue;
+    }
     const email = reminderEmail(
       items.map((i) => i.item),
       { councilName: council.name, appUrl: rc.appUrl }
@@ -5624,6 +5703,7 @@ async function deliver(store, planned, members, council, rc, counts, deadline) {
     } else if (RETRYABLE.has(r.code)) {
       await record("failed", r.code, null);
       counts.failed += ids.length;
+      if (CONFIG_FAULTS.has(r.code)) counts.setupFault = r.code;
     } else {
       await record("not_sent", r.code, null);
       counts.notSent += ids.length;
@@ -5746,11 +5826,11 @@ function reminderStatus(outcome, detail) {
   if (detail === "no_recipient") return "not sent: no longer on the staff list";
   return outcome === "failed" ? "not sent yet (will retry)" : "not sent";
 }
-async function remindersFor(tx, councilId, userId, limit = 100) {
+async function remindersFor(tx, councilId, userId, limit2 = 100) {
   const r = await tx.query(
     `select task_id, step, outcome, detail, at, sent_at, attempts from placement.reminder_log
       where council_id = $1 and recipient = $2 order by at desc, id desc limit $3`,
-    [councilId, userId, limit]
+    [councilId, userId, limit2]
   );
   return r.rows.map((x) => ({
     taskId: x.task_id,
@@ -5830,6 +5910,7 @@ var ROUTES = {
   search: {
     method: "POST",
     permission: "run_search",
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdSearch(rc.data, rc.ctx, household(input.household, rc.ctx), {
@@ -5951,6 +6032,7 @@ var ROUTES = {
   "publish-policy": {
     method: "POST",
     permission: "publish_policy",
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const draft = obj(input.draft, "draft");
@@ -5967,6 +6049,7 @@ var ROUTES = {
   "publish-subsidy": {
     method: "POST",
     permission: "publish_policy",
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdPublishSubsidyTable(rc.data, rc.ctx, obj(input.input, "input"));
@@ -5977,6 +6060,7 @@ var ROUTES = {
   "import-preview": {
     method: "POST",
     permission: "edit_properties",
+    heavy: true,
     write: false,
     run: async (rc, input) => ({
       result: await cmdPreviewPropertyImport(rc.data, rc.ctx, { text: str(input.text, "text", 3e6), mode: importMode(input) })
@@ -5986,6 +6070,7 @@ var ROUTES = {
   "import-properties": {
     method: "POST",
     permission: "edit_properties",
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdApplyPropertyImport(rc.data, rc.ctx, {
@@ -5999,12 +6084,14 @@ var ROUTES = {
   "supplier-preview": {
     method: "POST",
     permission: "edit_properties",
+    heavy: true,
     write: false,
     run: async (rc, input) => ({ result: await cmdPreviewSupplierImport(rc.data, rc.ctx, { text: str(input.text, "text", 2e5) }) })
   },
   "import-suppliers": {
     method: "POST",
     permission: "edit_properties",
+    heavy: true,
     write: true,
     supplierChange: true,
     run: async (rc, input) => {
@@ -6024,6 +6111,7 @@ var ROUTES = {
   export: {
     method: "POST",
     permission: "export_records",
+    heavy: true,
     write: true,
     run: async (rc, input) => {
       const r = await cmdExport(rc.data, rc.ctx, obj(input.req, "req"));
@@ -6034,6 +6122,7 @@ var ROUTES = {
   "import-household": {
     method: "POST",
     permission: "import_household",
+    heavy: true,
     write: false,
     run: async (rc, input) => ({ result: cmdImportHousehold(rc.data, rc.ctx, str(input.text, "text", 1e6)) })
   },
@@ -6041,6 +6130,7 @@ var ROUTES = {
   verify: {
     method: "GET",
     permission: "view_audit_log",
+    heavy: true,
     write: false,
     run: async (rc) => {
       const rows = await rc.tx.query(
@@ -6073,6 +6163,7 @@ var ROUTES = {
   "staff-invite": {
     method: "POST",
     permission: "manage_staff",
+    heavy: true,
     write: true,
     staffChange: true,
     run: async (rc, input) => {
@@ -6136,12 +6227,80 @@ var ROUTES = {
     }
   }
 };
+var CRON_OPS = ["anchor", "reminders"];
 function publicMember(m) {
   return { userId: m.userId, email: m.email, name: m.name, role: m.role, team: m.team, active: m.active, createdAt: m.createdAt, updatedAt: m.updatedAt };
 }
 function routeFor(op) {
   if (!op || !Object.prototype.hasOwnProperty.call(ROUTES, op)) return null;
   return ROUTES[op];
+}
+
+// server/anchor.ts
+function anchorLine(a) {
+  return `anchor ${a.councilId} ${a.seq} ${a.rowHash} ${a.anchoredAt}`;
+}
+async function takeAnchors(db) {
+  const client = await db.connect();
+  try {
+    await client.query("begin");
+    await client.query("set local role placement_anchor");
+    const r = await client.query("select * from placement.anchor_now()");
+    await client.query("commit");
+    return r.rows.map((x) => ({
+      councilId: x.council_id,
+      councilName: x.council_name,
+      seq: x.seq,
+      rowHash: x.row_hash,
+      anchoredAt: new Date(x.anchored_at).toISOString(),
+      anchorEmail: x.anchor_email
+    }));
+  } catch (e) {
+    await client.query("rollback").catch(() => void 0);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+function anchorEmail(anchors, day) {
+  const lines = anchors.map(anchorLine);
+  const names = anchors.map((a) => `${a.councilName}: ${a.seq} sealed record${a.seq === 1 ? "" : "s"}, latest fingerprint ${a.rowHash}`);
+  const text = [
+    `Placement Engine: the daily fingerprint of the sealed records, ${day}.`,
+    "",
+    ...names,
+    "",
+    "Keep this email. It is a copy, outside the system, of where the sealed records stood today. If anyone later changed",
+    "a record in the database, it would no longer match this copy. To check, save these emails in a file and run",
+    "`npm run anchor:check -- <backup file> <saved emails>` against a backup (docs/BACKUPS.md).",
+    "",
+    "It contains no household details: only record counts and fingerprints (SHA-256).",
+    "",
+    ...lines
+  ].join("\n");
+  const esc2 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const html = `<p>Placement Engine: the daily fingerprint of the sealed records, ${esc2(day)}.</p><ul>${names.map((n) => `<li>${esc2(n)}</li>`).join("")}</ul><p>Keep this email. It is a copy, outside the system, of where the sealed records stood today. If anyone later changed a record in the database, it would no longer match this copy (docs/BACKUPS.md).</p><p>It contains no household details: only record counts and fingerprints (SHA-256).</p><pre>${lines.map(esc2).join("\n")}</pre>`;
+  return { subject: `Placement Engine: daily record fingerprint, ${day}`, text, html };
+}
+async function mailAnchors(anchors, operatorTo, sender, day) {
+  const out = { sent: 0, failed: 0, codes: [] };
+  const batches = [];
+  for (const a of anchors) if (a.anchorEmail) batches.push({ to: a.anchorEmail, anchors: [a], key: `anchor-${day}-${a.councilId}` });
+  operatorTo.forEach((to, i) => anchors.length && batches.push({ to, anchors, key: `anchor-${day}-operator-${i}` }));
+  if (!sender.configured) {
+    out.failed = batches.length;
+    out.codes = batches.map(() => "not_configured");
+    return out;
+  }
+  for (const b of batches) {
+    const r = await sender.send({ to: b.to, ...anchorEmail(b.anchors, day), idempotencyKey: b.key });
+    if (r.ok) out.sent++;
+    else {
+      out.failed++;
+      out.codes.push(r.code);
+    }
+  }
+  return out;
 }
 
 // server/handler.ts
@@ -6159,6 +6318,7 @@ function liveDeps2(env) {
     travel: serverTravel(env),
     staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
     sender: resendSender({ apiKey: r.config.resendApiKey, from: r.config.emailFrom, url: r.config.resendUrl }),
+    failedAuth: failedAuthCounter(r.config.rateLimits.failedAuthPerMinute),
     now: () => /* @__PURE__ */ new Date(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields }))
   };
@@ -6170,8 +6330,21 @@ function sameText(a, b) {
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
-var HEADERS = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
-var json2 = (status, body) => new Response(JSON.stringify(body), { status, headers: HEADERS });
+var API_HEADERS = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  "Referrer-Policy": "no-referrer"
+};
+var json2 = (status, body, extra = {}) => new Response(JSON.stringify(body), { status, headers: { ...API_HEADERS, ...extra } });
+var LimitError = class extends ApiError {
+  retryAfter;
+  constructor(retryAfter2) {
+    super(429, "rate_limited", "Too many requests in a short time. Wait a minute, then try again. Nothing was saved.");
+    this.retryAfter = retryAfter2;
+  }
+};
 function searchIdFactory() {
   const bytes = crypto.getRandomValues(new Uint8Array(6));
   return `S-${Date.now().toString(36).toUpperCase()}-${[...bytes].map((b) => b.toString(36).padStart(2, "0")).join("").slice(0, 8).toUpperCase()}`;
@@ -6198,16 +6371,19 @@ async function handleApi(req, deps) {
   const started = Date.now();
   const url = new URL(req.url, "http://local");
   const op = url.searchParams.get("op");
-  const done = (status, body, code) => {
-    if ("log" in deps) deps.log("api", { op: op ?? "", status, code, ms: Date.now() - started });
-    return json2(status, body);
+  const done = (status, body, code, extra = {}) => {
+    if ("log" in deps) deps.log("api", { op: (op ?? "").slice(0, 40), status, code, ms: Date.now() - started });
+    return json2(status, body, extra);
   };
   if (!("config" in deps))
     return done(503, { ok: false, code: "not_configured", message: "Hosted mode is not set up on this deployment." }, "not_configured");
-  if (op === "reminders") {
+  if (op && CRON_OPS.includes(op)) {
     const secret = deps.config.cronSecret;
     if (!secret || !sameText(req.headers.get("authorization") ?? "", `Bearer ${secret}`))
       return done(401, { ok: false, code: "invalid_token", message: "Not allowed." }, "invalid_token");
+    if (req.method !== "GET") return done(405, { ok: false, code: "method_not_allowed", message: "Use GET." }, "method_not_allowed");
+  }
+  if (op === "reminders") {
     try {
       const counts = await runReminders(deps.db, { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log }, deps.now().toISOString());
       return done(200, { ok: true, emailConfigured: deps.sender.configured, ...counts }, "ok");
@@ -6217,12 +6393,21 @@ async function handleApi(req, deps) {
     }
   }
   if (op === "anchor") {
-    const secret = deps.config.cronSecret;
-    if (!secret || !sameText(req.headers.get("authorization") ?? "", `Bearer ${secret}`))
-      return done(401, { ok: false, code: "invalid_token", message: "Not allowed." }, "invalid_token");
     try {
-      const n = await asAnchor(deps.db);
-      return done(200, { ok: true, anchored: n }, "ok");
+      const anchors = await takeAnchors(deps.db);
+      for (const a of anchors) deps.log("anchor", { line: anchorLine(a) });
+      const mailed = await mailAnchors(anchors, deps.config.anchorEmailTo, deps.sender, ukDate(deps.now().toISOString()));
+      deps.log("anchor-email", { sent: mailed.sent, failed: mailed.failed, codes: mailed.codes.join(",") });
+      return done(
+        200,
+        {
+          ok: true,
+          anchored: anchors.length,
+          anchors: anchors.map((a) => ({ councilId: a.councilId, seq: a.seq, rowHash: a.rowHash, anchoredAt: a.anchoredAt, line: anchorLine(a) })),
+          emailed: mailed
+        },
+        "ok"
+      );
     } catch (e) {
       const { status, body } = toErrorBody(e);
       return done(status, body, body.code);
@@ -6236,15 +6421,33 @@ async function handleApi(req, deps) {
   let after = null;
   let claimsSeen = null;
   let basis = null;
+  const address = clientAddress(req);
   try {
-    const verified = await verifyAccessToken(bearer(req), {
-      keys: deps.keys,
-      issuer: deps.config.issuer,
-      audience: deps.config.audience,
-      currentDate: deps.now()
-    });
+    if (deps.failedAuth?.blocked(address, Date.now())) throw new LimitError(retryAfter(Date.now()));
+    let verified;
+    try {
+      verified = await verifyAccessToken(bearer(req), {
+        keys: deps.keys,
+        issuer: deps.config.issuer,
+        audience: deps.config.audience,
+        currentDate: deps.now()
+      });
+    } catch (e) {
+      deps.failedAuth?.fail(address, Date.now());
+      throw e;
+    }
     if (verified.aal !== "aal2" && !deps.config.allowNoMfa) throw new AuthError("mfa_required", "Finish signing in with your authenticator app code.");
     claimsSeen = verified.claims;
+    const at = deps.now();
+    const hit = await asCaller(
+      deps.db,
+      { claims: verified.claims, write: true },
+      (tx) => takeRequest(tx, { userId: verified.userId, address, heavy: !!route.heavy }, deps.config.rateLimits, at)
+    );
+    if (hit) {
+      deps.log("limit", { op: (op ?? "").slice(0, 40), limit: hit });
+      throw new LimitError(retryAfter(at.getTime()));
+    }
     const body = route.method === "POST" ? await readBody(req) : {};
     basis = Number.isInteger(body.basis) ? body.basis : null;
     const input = route.method === "POST" ? body.input && typeof body.input === "object" ? body.input : {} : {};
@@ -6323,7 +6526,7 @@ async function handleApi(req, deps) {
     const { status, body } = toErrorBody(e);
     if (basis !== null && revisionSeen !== null && revisionSeen > basis && ["invalid", "taken", "refused", "conflict", "stale"].includes(body.code))
       body.stale = true;
-    return done(status, body, body.code);
+    return done(status, body, body.code, e instanceof LimitError ? { "Retry-After": String(e.retryAfter) } : {});
   }
 }
 
