@@ -174,6 +174,8 @@ export function recordKind(r: ChainRecord): string {
       return p.event.format === 'placements_csv' ? 'Export of all placements' : `Export${about}`
     case 'staff_changed':
       return 'Staff access changed'
+    case 'notice_address_released':
+      return `Address included in a notice${about}`
   }
 }
 
@@ -386,6 +388,8 @@ export function describeEvent(e: PlacementEvent): string {
       return `Task cancelled: ${b.title}. Reason: “${b.reason}”`
     case 'staff_changed':
       return staffChangeText(b.change, b.member, b.previousRole)
+    case 'notice_address_released':
+      return `The officer chose to include the new address in the draft ${b.notice === 's208' ? 'notice to the receiving council' : 'notifications to school, GP and health visitor'}, although the household has a safeguarding flag. Reason: ${quoted(b.reason)}`
     case 'records_exported':
       return `Exported ${EXPORT_FORMAT_LABEL[b.format]}${b.records !== undefined ? ` (${b.records} placement${b.records === 1 ? '' : 's'})` : ''}, ${b.delivery === 'download' ? 'downloaded as a file' : 'copied out to paste elsewhere'}. Content fingerprint ${b.contentSha256.slice(0, 16)}.`
   }

@@ -105,6 +105,18 @@ const ATTACKS: Record<RouteName, Attack[]> = {
     { as: 'team_manager', input: () => ({ seq: bOnly.lastSeq, input: { outcome: 'approved', reason: 'Attack from another council.' } }), expect: refused },
   ],
   'out-of-hours': [{ as: 'ta_officer', input: () => ({ seq: bOnly.lastSeq, input: { reason: 'Attack from another council.' } }), expect: refused }],
+  'notice-address': [
+    {
+      as: 'ta_officer',
+      input: () => ({ seq: bOnly.seq, input: { notice: 's208', reason: 'Attack from another council, guessing a record.' } }),
+      expect: refused,
+    },
+    {
+      as: 'ta_officer',
+      input: () => ({ seq: bOnly.lastSeq, input: { notice: 's213aa', reason: 'Attack from another council, guessing a record.' } }),
+      expect: refused,
+    },
+  ],
   'task-complete': [
     { as: 'team_manager', input: () => ({ taskId: bOnly.taskId, input: { evidence: 'Attack from another council.', reference: 'X-1' } }), expect: refused },
   ],

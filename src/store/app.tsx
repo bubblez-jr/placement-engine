@@ -26,6 +26,7 @@ import {
   cmdExtendStay,
   cmdDecideApproval,
   cmdPlaceOutOfHours,
+  cmdReleaseNoticeAddress,
   cmdCompleteTask,
   cmdReassignTask,
   cmdCancelTask,
@@ -81,6 +82,8 @@ export interface AppApi {
   extendStay: (seq: number, input: { newEnd?: string; reason?: string }) => Sealed
   decideApproval: (seq: number, input: { outcome?: 'approved' | 'rejected'; reason?: string }) => Sealed
   placeOutOfHours: (seq: number, input: { reason?: string }) => Sealed
+  /** Include the new address in a draft notice for a household with a safeguarding flag: a recorded choice */
+  releaseNoticeAddress: (seq: number, input: { notice?: string; reason?: string }) => Sealed
   completeTask: (taskId: string, input: { evidence?: string; reference?: string }) => Sealed
   reassignTask: (taskId: string, input: { to?: TaskOwner | null; note?: string }) => Sealed
   cancelTask: (taskId: string, input: { reason?: string }) => Sealed
@@ -235,6 +238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       extendStay: (seq, input) => seal(cmdExtendStay(current(), ctx(), seq, input)),
       decideApproval: (seq, input) => seal(cmdDecideApproval(current(), ctx(), seq, input)),
       placeOutOfHours: (seq, input) => seal(cmdPlaceOutOfHours(current(), ctx(), seq, input)),
+      releaseNoticeAddress: (seq, input) => seal(cmdReleaseNoticeAddress(current(), ctx(), seq, input)),
       completeTask: (id, input) => seal(cmdCompleteTask(current(), ctx(), id, input)),
       reassignTask: (id, input) => seal(cmdReassignTask(current(), ctx(), id, input)),
       cancelTask: (id, input) => seal(cmdCancelTask(current(), ctx(), id, input)),

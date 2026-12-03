@@ -1,6 +1,7 @@
 import { Document, Page, pdf, StyleSheet, Text, View } from '@react-pdf/renderer'
 import type { ChainRecord, DecisionRecord } from '../audit/chain'
-import { clocksNow, consentAtDecision, consentSummary, currentConsent, deciderOf, linkedStoryOf, statusLine, storyOf, termsRows } from '../audit/records'
+import { deadlinesNow } from '../audit/notices'
+import { consentAtDecision, consentSummary, currentConsent, deciderOf, linkedStoryOf, statusLine, storyOf, termsRows } from '../audit/records'
 import { ACCESS_QUESTIONS, effectiveAccessNeeds, needSentence, subjectLabel } from '../engine/access'
 import { formatDate, formatDateTime } from '../engine/dates'
 import { TIER_LABEL } from '../engine/scoring'
@@ -38,7 +39,7 @@ function KV({ k, v }: { k: string; v: string }) {
 
 function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; now: string }) {
   const { search: s, decision: d, ruleset: rs, properties } = r.snapshot
-  const clocks = clocksNow(chain, r)
+  const clocks = deadlinesNow(chain, r, now)
   const by = deciderOf(r.snapshot)
   const consent = currentConsent(chain, r)
   const story = storyOf(chain, r)
@@ -219,7 +220,7 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
           <>
             <Text style={st.h2}>8. Deadlines</Text>
             {clocks.map(c => (
-              <KV key={c.key} k={formatDate(c.due)} v={`${c.label}. ${c.basis}`} />
+              <KV key={c.key} k={formatDate(c.due)} v={`${c.label}. ${c.basis}${c.noLongerApplies ? ` ${c.noLongerApplies}` : ''}`} />
             ))}
           </>
         )}

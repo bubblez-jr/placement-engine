@@ -8,7 +8,6 @@ import { TIER_LABEL } from '../../engine/scoring'
 import { BUDGET_LABEL, CRITERIA_ORDER, UNIT_LABEL } from '../criteria'
 import { OVERRIDE_REASONS } from './Decide'
 import {
-  clocksNow,
   consentAtDecision,
   consentSummary,
   currentConsent,
@@ -25,6 +24,7 @@ import { gbp, IS_DEMO_BUILD } from '../bits'
 import { Icon } from '../icons'
 import { journeyView, subsidyOfSearch } from '../../audit/provenance'
 import { exportFileName } from '../../audit/exports'
+import { deadlinesNow } from '../../audit/notices'
 import { ExportStatus, useExporter } from '../exports'
 import { JourneyTag, placeSourceText, SubsidyChip } from '../provenance'
 
@@ -39,7 +39,7 @@ export function AuditReport({ seq }: { seq: number }) {
   const r = decisionRecords(data.chain).find(x => x.seq === seq)
   if (!r) return <p>Decision record #{seq} not found.</p>
   const { search: s, decision: d, ruleset: rs, properties } = r.snapshot
-  const clocks = clocksNow(data.chain, r)
+  const clocks = deadlinesNow(data.chain, r, now)
   const by = deciderOf(r.snapshot)
   const consent = currentConsent(data.chain, r)
   const story = storyOf(data.chain, r)
@@ -432,6 +432,7 @@ export function AuditReport({ seq }: { seq: number }) {
               {clocks.map(c => (
                 <li key={c.key}>
                   <b className="num">{formatDate(c.due)}</b>: {c.label}. <span className="text-muted">{c.basis}</span>
+                  {c.noLongerApplies && <b> {c.noLongerApplies}</b>}
                 </li>
               ))}
             </ul>

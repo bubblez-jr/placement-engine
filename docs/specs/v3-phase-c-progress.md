@@ -8,11 +8,10 @@ Order: part 2 (legal-review faults, one commit each), then C.3, C.2, C.1, then w
 
 - Fault 1 (six-week dates): `sixWeekLimit()` in engine/placement.ts; clocksNow, termsRows(r, chain), counter, tasks, decision message. Tests in tests/legal-fixes.test.ts. Pack 4.4/4.6/5.2 updated.
 
+- Faults 2-4 (notices): src/audit/notices.ts (noticesOf, deadlinesNow), event notice_address_released, cmdReleaseNoticeAddress, route notice-address (+separation attack), DecisionRecord Notices UI. Pack 9.2/9.3/9.5/10.1(d). Bundle rebuilt. Walkthrough not yet extended for these.
+
 ## Next
 
-2. Notices and deadlines after a placement ended.
-3. Safeguarding: address withheld in drafts unless a recorded officer choice.
-4. s213AA drafts per recipient type, per school.
 5. Consent wording.
 6. Small ones: out-of-area note, shared unit type, HOW-IT-DECIDES bases, PDF/record mode labels.
 7. C.3 council data; C.2 journey times; C.1 reminders.

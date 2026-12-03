@@ -760,6 +760,16 @@ export type PlacementEventBody =
       previousRole?: StaffRole
     }
   | {
+      /**
+       * The officer chose to put the new address into a draft notice for a
+       * household with a safeguarding flag (domestic abuse, or an exclusion
+       * zone). Without this record the drafts withhold the address.
+       */
+      type: 'notice_address_released'
+      notice: NoticeKind
+      reason: string
+    }
+  | {
       type: 'records_exported'
       format: ExportFormat
       delivery: 'download' | 'clipboard'
@@ -768,6 +778,9 @@ export type PlacementEventBody =
       /** For the placements list: how many placements it held */
       records?: number
     }
+
+/** The two notices the product drafts: to the receiving council (s208), and to school, GP and health visitor (s213AA). */
+export type NoticeKind = 's208' | 's213aa'
 
 /** A sealed event as the engine sees it: who, when, what. */
 export interface EventFact {

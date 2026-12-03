@@ -159,6 +159,7 @@ export function HostedAppProvider({
       extendStay: (seq, input) => sealed('extend', { seq, input }, 'act_on_placement'),
       decideApproval: (seq, input) => sealed('approval', { seq, input }, 'approve_exception'),
       placeOutOfHours: (seq, input) => sealed('out-of-hours', { seq, input }, 'act_on_placement'),
+      releaseNoticeAddress: (seq, input) => sealed('notice-address', { seq, input }, 'act_on_placement'),
       completeTask: (taskId, input) => sealed('task-complete', { taskId, input }, 'complete_task'),
       reassignTask: (taskId, input) => sealed('task-reassign', { taskId, input }, 'reassign_task'),
       cancelTask: (taskId, input) => sealed('task-cancel', { taskId, input }, 'cancel_task'),

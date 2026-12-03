@@ -15,6 +15,7 @@ import {
   cmdImportHousehold,
   cmdImportProperties,
   cmdPlaceOutOfHours,
+  cmdReleaseNoticeAddress,
   cmdPublishRuleset,
   cmdPublishSubsidyTable,
   cmdReassignTask,
@@ -212,6 +213,17 @@ export const ROUTES = {
     run: async (rc, input) => {
       const { seq, body } = seqInput<{ reason?: string }>(input)
       const r = await cmdPlaceOutOfHours(rc.data, rc.ctx, seq, body)
+      return { data: r.data, result: { seq: r.record.seq } }
+    },
+  },
+  /** Include the new address in a draft notice for a household with a safeguarding flag (a sealed, deliberate choice). */
+  'notice-address': {
+    method: 'POST',
+    permission: 'act_on_placement',
+    write: true,
+    run: async (rc, input) => {
+      const { seq, body } = seqInput<{ notice?: string; reason?: string }>(input)
+      const r = await cmdReleaseNoticeAddress(rc.data, rc.ctx, seq, body)
       return { data: r.data, result: { seq: r.record.seq } }
     },
   },

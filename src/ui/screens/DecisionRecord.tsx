@@ -8,17 +8,8 @@ import { check } from '../../engine/permissions'
 import { ValidationError } from '../../engine/validate'
 import type { Issue } from '../../engine/types'
 import { shortHash } from '../../audit/hash'
-import {
-  approvalOf,
-  clocksNow,
-  consentAtDecision as consentAtDecisionOf,
-  currentConsent,
-  decisionRecords,
-  deciderOf,
-  eventsAbout,
-  isSeeded,
-  type ConsentView,
-} from '../../audit/records'
+import { deadlinesNow, noticesOf, RELEASE_REASON_MIN_CHARS, releaseText, type NoticeDraft, type NoticesView } from '../../audit/notices'
+import { approvalOf, consentAtDecision as consentAtDecisionOf, currentConsent, decisionRecords, deciderOf, eventsAbout, isSeeded } from '../../audit/records'
 import {
   ApprovalChip,
   ApprovalPanel,
@@ -37,7 +28,7 @@ import {
   TaskList,
 } from '../placement'
 import { OVERRIDE_REASONS } from './Decide'
-import { ErrorSummary, NotAllowed, PageHeader, Section } from '../bits'
+import { ErrorSummary, Field, fieldA11y, NotAllowed, PageHeader, Section } from '../bits'
 import { Icon } from '../icons'
 import { quoted } from '../../engine/text'
 import { countsText, taskCounts } from '../../engine/tasks'
@@ -70,15 +61,6 @@ function CopyBox({ id, text }: { id: string; text: string }) {
       </div>
     </div>
   )
-}
-
-/** Whether the s213AA notice can be drafted, from consent as it stands now. */
-function noticeBlockedBy(v: ConsentView): string | null {
-  if (v.kind === 'record' && v.consent.status === 'given') return null
-  if (v.kind === 'legacy' && v.consented) return null
-  if (v.kind === 'record' && v.consent.status === 'refused') return `Consent was refused by ${v.consent.givenBy}, so no notice is drafted.`
-  if (v.kind === 'legacy') return 'No notice is drafted. Ask a parent and record what they say below: the notice is drafted if they agree.'
-  return 'Consent has not been asked yet. Record it below once you have asked, and the notice is drafted if they agree.'
 }
 
 function UpdateConsent({ seq, household }: { seq: number; household: Parameters<typeof ConsentFields>[0]['household'] }) {
@@ -157,6 +139,147 @@ function UpdateConsent({ seq, household }: { seq: number; household: Parameters<
   )
 }
 
+const NOTICE_NAME = { s208: 'the notice to the receiving council', s213aa: 'the notifications to school, GP and health visitor' } as const
+
+/** The officer's deliberate choice to put the address into the drafts, for a household with a safeguarding flag. */
+function ReleaseAddress({ seq, notice }: { seq: number; notice: 's208' | 's213aa' }) {
+  const { releaseNoticeAddress } = useApp()
+  const user = useUser()
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [issues, setIssues] = useState<Issue[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const allowed = check(user, 'act_on_placement')
+  if (!allowed.ok) return null
+  const id = `release-${notice}`
+  if (!open)
+    return (
+      <button id={`${id}-open`} type="button" className="btn" onClick={() => setOpen(true)}>
+        Include the address in {NOTICE_NAME[notice]}
+      </button>
+    )
+  const fieldIssues = issues.map(i => ({ ...i, path: i.path === 'release-reason' ? `${id}-reason` : i.path }))
+  return (
+    <form
+      className="grid gap-3 rounded-lg border border-rule p-3 sm:p-4"
+      noValidate
+      onSubmit={async e => {
+        e.preventDefault()
+        setError(null)
+        if (reason.trim().length < RELEASE_REASON_MIN_CHARS) {
+          setIssues([
+            {
+              path: 'release-reason',
+              severity: 'error',
+              message: `Say why the recipient needs the address, and how you checked it is safe to send (at least ${RELEASE_REASON_MIN_CHARS} characters).`,
+            },
+          ])
+          return
+        }
+        setBusy(true)
+        try {
+          await releaseNoticeAddress(seq, { notice, reason })
+          setOpen(false)
+          setReason('')
+          setIssues([])
+        } catch (err) {
+          if (err instanceof ValidationError) setIssues(err.issues)
+          else setError((err as Error).message)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <p className="text-sm">This adds a sealed record with your name and reason. The draft then shows the address; you still decide whether to send it.</p>
+      <Field id={`${id}-reason`} label="Why the recipient needs the address, and how you checked it is safe" issues={fieldIssues}>
+        <textarea {...fieldA11y(`${id}-reason`, fieldIssues)} className="input min-h-16" value={reason} onChange={e => setReason(e.target.value)} />
+      </Field>
+      {error && (
+        <p role="alert" className="text-bad">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          {busy ? 'Sealing…' : 'Include the address'}
+        </button>
+        <button type="button" className="btn" onClick={() => (setOpen(false), setIssues([]))}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function DraftBox({ draft }: { draft: NoticeDraft }) {
+  return (
+    <div className="grid gap-2" id={`draft-${draft.id}`}>
+      <h3 className="text-sm font-semibold">{draft.recipient}</h3>
+      {draft.addressWithheld && <p className="text-sm text-muted">The address is withheld from this draft.</p>}
+      <CopyBox id={draft.id} text={draft.text} />
+    </div>
+  )
+}
+
+/** The notices this placement needs: drafts while it stands, a plain explanation once it has ended. */
+function Notices({ seq, view }: { seq: number; view: NoticesView }) {
+  if (view.ended)
+    return (
+      <Section title="Notices" id="notices">
+        <p className="rounded-md bg-sunken p-3 text-sm" id="notices-ended">
+          No notice is drafted: this placement did not go ahead. {view.ended} The deadlines above no longer apply.
+        </p>
+      </Section>
+    )
+  const s208 = view.drafts.filter(d => d.notice === 's208')
+  const s213 = view.drafts.filter(d => d.notice === 's213aa')
+  const warning = (notice: 's208' | 's213aa') =>
+    view.safeguarding.length > 0 &&
+    (view.releases[notice] ? (
+      <p className="callout text-sm">{releaseText(view.releases[notice]!)}</p>
+    ) : (
+      <div className="callout border-warn bg-warn-soft grid gap-3 text-sm" id={`safeguarding-${notice}`}>
+        <p>
+          <b>The household has a safeguarding flag</b> ({view.safeguarding.join(' and ')}). The new address is left out of {NOTICE_NAME[notice]}. The draft
+          tells the recipient how to ask for it. Include it only if you are sure it is safe to send.
+        </p>
+        <div>
+          <ReleaseAddress seq={seq} notice={notice} />
+        </div>
+      </div>
+    ))
+  return (
+    <div className="grid gap-5 xl:grid-cols-2">
+      {view.applies.s208 && s208.length > 0 && (
+        <Section title={`Draft notice to ${s208[0].recipient.replace(/^Housing Department, /, '')}`} id="notice-s208">
+          <div className="grid gap-4">
+            {warning('s208')}
+            {s208.map(d => (
+              <CopyBox key={d.id} id={d.id} text={d.text} />
+            ))}
+          </div>
+        </Section>
+      )}
+      {view.applies.s213aa && s213.length > 0 && (
+        <Section
+          title="Draft notifications to school, GP and health visitor"
+          id="notice-s213aa"
+          description="One draft for each recipient: each school sees only its own pupils."
+        >
+          <div className="grid gap-5">
+            {warning('s213aa')}
+            {view.s213aaNote && <p className="text-sm text-muted">{view.s213aaNote}</p>}
+            {s213.map(d => (
+              <DraftBox key={d.id} draft={d} />
+            ))}
+          </div>
+        </Section>
+      )}
+    </div>
+  )
+}
+
 export function DecisionRecord({ seq }: { seq: number }) {
   const { data, now, placements, tasks } = useApp()
   const { go } = useNav()
@@ -167,7 +290,6 @@ export function DecisionRecord({ seq }: { seq: number }) {
   const myTasks = tasks.filter(t => t.seq === seq)
   const later = eventsAbout(data.chain, seq)
   const { search, decision: d, ruleset, properties } = r.snapshot
-  const clocks = clocksNow(data.chain, r)
   const by = deciderOf(r.snapshot)
   const consent = currentConsent(data.chain, r)
   const consentApplies = !!d.chosenPropertyId && hasChildren(search.household)
@@ -175,38 +297,10 @@ export function DecisionRecord({ seq }: { seq: number }) {
   const prop = properties.find(p => p.id === d.chosenPropertyId)
   const rec = search.candidates.find(c => c.propertyId === search.recommendedId)
   const today = ukDate(now)
-  const adults = search.household.members.filter(m => m.role === 'adult')
-  const children = search.household.members.filter(m => m.role === 'child')
 
-  const s208 =
-    prop && clocks.some(c => c.key === 's208')
-      ? `To: Housing Department, ${prop.district} Council
-Notice under section 208 of the Housing Act 1996
-
-${ruleset.councilName} has secured accommodation under Part 7 of the Housing Act 1996 for the household below, in your district.
-
-Applicant: [name from the case system]
-Household: ${adults.length} adult${adults.length === 1 ? '' : 's'}${children.length ? ` and ${children.length} child${children.length === 1 ? '' : 'ren'} (ages ${children.map(c => c.age).join(', ')})` : ''}
-Address: ${prop.address}
-Accommodation made available from: ${formatDate(d.startDate)}
-Function: interim / main housing duty (confirm from the case)
-Our reference: ${search.household.caseRef}
-
-Contact: ${by.name}, ${by.roleLabel}, ${ruleset.councilName}`
-      : null
-
-  const blocked = noticeBlockedBy(consent.now)
-  const s213 =
-    prop && consentApplies && !blocked
-      ? `To: the children's school(s), GP practice and health visitor
-Notification of a temporary accommodation placement (Housing Act 1996 s213AA)
-
-With the parent's consent${consent.now.kind === 'record' ? ` (${consent.now.consent.givenBy}, recorded ${formatDate(consent.now.consent.recordedAt)})` : ''}, ${ruleset.councilName} tells you that the family has been placed in temporary accommodation from ${formatDate(d.startDate)}.
-Schools: ${[...new Set(search.household.destinations.filter(x => x.kind === 'school').map(x => x.name))].join('; ') || 'none recorded'}
-New address: ${prop.address}
-Our reference: ${search.household.caseRef}
-Contact: ${by.name}, ${ruleset.councilName}`
-      : null
+  const notices = noticesOf(data.chain, r, now)
+  const blocked = notices.s213aaBlocked
+  const deadlines = deadlinesNow(data.chain, r, now)
 
   return (
     <div className="grid gap-6">
@@ -357,8 +451,8 @@ Contact: ${by.name}, ${ruleset.councilName}`
         {d.outcome !== 'override' && d.reasonText && <p className="mt-4 rounded-md bg-sunken p-3">“{d.reasonText}”</p>}
       </Section>
 
-      {clocks.length > 0 && (
-        <Section title="Deadlines this placement starts">
+      {deadlines.length > 0 && (
+        <Section title="Deadlines this placement starts" id="deadlines">
           <div className="scroll-x">
             <table className="table min-w-[560px]">
               <thead>
@@ -369,13 +463,15 @@ Contact: ${by.name}, ${ruleset.councilName}`
                 </tr>
               </thead>
               <tbody>
-                {clocks.map(c => {
+                {deadlines.map(c => {
                   const days = daysBetween(today, c.due)
                   return (
                     <tr key={c.key}>
                       <td className="num whitespace-nowrap">
                         {formatDate(c.due)}
-                        {c.status === 'done' ? (
+                        {c.noLongerApplies ? (
+                          <div className="text-xs text-muted">No longer applies</div>
+                        ) : c.status === 'done' ? (
                           <div className="text-xs text-good">No longer needed</div>
                         ) : (
                           <div className={`text-xs ${days < 0 && c.key !== 's202' ? 'text-bad' : days <= 3 && days >= 0 ? 'text-warn' : 'text-muted'}`}>
@@ -384,8 +480,9 @@ Contact: ${by.name}, ${ruleset.councilName}`
                         )}
                       </td>
                       <td>
-                        {c.status === 'done' ? <s className="text-muted">{c.label}</s> : c.label}
-                        {c.status === 'done' && <span className="chip chip-good ml-2">Done</span>}
+                        {c.status === 'done' || c.noLongerApplies ? <s className="text-muted">{c.label}</s> : c.label}
+                        {c.status === 'done' && !c.noLongerApplies && <span className="chip chip-good ml-2">Done</span>}
+                        {c.noLongerApplies && <span className="mt-1 block text-sm text-muted">{c.noLongerApplies}</span>}
                       </td>
                       <td className="text-sm text-muted">{c.basis}</td>
                     </tr>
@@ -415,20 +512,7 @@ Contact: ${by.name}, ${ruleset.councilName}`
         </Section>
       )}
 
-      {(s208 || s213) && (
-        <div className="grid gap-5 xl:grid-cols-2">
-          {s208 && (
-            <Section title={`Draft notice to ${prop!.district}`}>
-              <CopyBox id="s208" text={s208} />
-            </Section>
-          )}
-          {s213 && (
-            <Section title="Draft notification to school, GP and health visitor">
-              <CopyBox id="s213" text={s213} />
-            </Section>
-          )}
-        </div>
-      )}
+      {prop && (notices.applies.s208 || notices.applies.s213aa) && <Notices seq={r.seq} view={notices} />}
 
       <Section
         title="History"

@@ -54,6 +54,7 @@ import { brmaCounts, validateSubsidyImport, type SubsidyImportInput } from '../e
 import { parseHouseholdImport, type HouseholdImport } from '../engine/householdImport'
 import { validateHousehold } from '../engine/validate'
 import { caseNoteText, decisionJson, exportFileName, placementsCsv } from '../audit/exports'
+import { noticesOf, RELEASE_REASON_MIN_CHARS } from '../audit/notices'
 import { sha256Hex } from '../audit/hash'
 import { followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
 import { parsePropertiesCsv } from '../data/csv'
@@ -389,6 +390,28 @@ export async function cmdExtendStay(d: AppData, ctx: CommandCtx, seq: number, in
   const issues = validateExtension(p, input, { today: ctx.today, occupancy: occupancyNow(d, ctx.now), property: d.properties.find(x => x.id === p.propertyId) })
   if (issues.some(i => i.severity === 'error')) throw new ValidationError(issues)
   return appendEvent(d, ctx, { rec }, { type: 'stay_extended', placementId: placementId(seq), previousEnd: p.currentEnd, newEnd, reason: input.reason!.trim() })
+}
+
+/**
+ * Put the new address into a draft notice for a household with a safeguarding
+ * flag. The drafts withhold it by default; this is the officer's deliberate,
+ * recorded choice, per notice, with their reason. It does not send anything.
+ */
+export async function cmdReleaseNoticeAddress(d: AppData, ctx: CommandCtx, seq: number, input: { notice?: string; reason?: string }) {
+  assertCan(ctx.user, 'act_on_placement')
+  const rec = decisionAt(d, seq)
+  const view = noticesOf(d.chain, rec, ctx.now)
+  const notice = input.notice === 's208' || input.notice === 's213aa' ? input.notice : null
+  const error = (message: string, path = 'release-reason') => new ValidationError([{ path, severity: 'error', message }])
+  if (!notice) throw error('Choose which notice the address goes into.', 'release-notice')
+  if (!view.applies[notice])
+    throw error(notice === 's208' ? 'This placement has no notice to another council.' : 'This placement has no school and health notification.')
+  if (view.ended) throw error(`No notice is drafted for this placement. ${view.ended}`)
+  if (view.safeguarding.length === 0) throw error('The address is already in the draft: the household has no safeguarding flag.')
+  if (view.releases[notice]) throw error(`The address is already included, record #${view.releases[notice]!.seq}.`)
+  if ((input.reason ?? '').trim().length < RELEASE_REASON_MIN_CHARS)
+    throw error(`Say why the recipient needs the address, and how you checked it is safe to send (at least ${RELEASE_REASON_MIN_CHARS} characters).`)
+  return appendEvent(d, ctx, { rec }, { type: 'notice_address_released', notice, reason: input.reason!.trim() })
 }
 
 // ---------- Approvals ----------

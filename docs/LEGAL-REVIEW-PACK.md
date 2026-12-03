@@ -56,7 +56,7 @@ These are the items where we think the product is most likely to be wrong, or wh
 | **10.3** | The product produces no letter to the household at all.                                                                                         |
 | **7.3**  | What the product records and says when a household refuses an offer.                                                                            |
 | **6.3**  | "Placed out of hours, approval to follow": going ahead first and getting a manager's approval afterwards.                                       |
-| **9.5**  | Both draft notices include the household's new address, even where the household has fled domestic abuse.                                       |
+| **9.5**  | Where the household has fled abuse, the drafts withhold the new address unless the officer records a choice to include it. Is that right?       |
 | **1.7**  | Whether the safety certificate checks rest on the right law (we think the cited article may cover a different situation).                       |
 | **11.1** | Whether this is decision support or automated decision-making, given that failed checks cannot be overridden.                                   |
 
@@ -1246,7 +1246,7 @@ Contact: Sam Example, Temporary accommodation officer, Demo Borough Council
 
 ### 9.2 The s208 notice: when it is triggered and timed
 
-**What the product does.** Triggers the notice whenever the property's district differs from the council's own (so neighbouring boroughs too). Sets a deadline 14 days after the planned start date, shown as a task for the deciding officer, due at 17:00 that day. If the placement is refused, cancelled or the hold lapses, the task disappears, but **the draft notice and the deadline still show on the record** (`DecisionRecord.tsx:177-178`; the task is removed at `tasks.ts:233`).
+**What the product does.** Triggers the notice whenever the property's district differs from the council's own (so neighbouring boroughs too). Sets a deadline 14 days after the planned start date, shown as a task for the deciding officer, due at 17:00 that day. If the placement is refused, cancelled or the hold lapses, the task closes with a note saying why, no draft is offered ("No notice is drafted: this placement did not go ahead." with the reason and record number), and the deadline stays in the deadlines table struck through and marked "No longer applies", with the reason (`deadlinesNow` and `noticesOf` in `audit/notices.ts`). The same applies to the s213AA notification, the six-week deadline and the availability deadline. The review-request window (item 10.1) is left as it was sealed, because whether it still matters after a refusal is a question for you (10.1(d)).
 
 **What the officer sees.**
 
@@ -1268,45 +1268,62 @@ Contact: Sam Example, Temporary accommodation officer, Demo Borough Council
 
 ### 9.3 The s213AA notification to school, GP and health visitor: content
 
-**What the product does.** For a placement of a household with children, and only once consent is recorded as given, the product drafts one notification addressed to the school(s), GP practice and health visitor together.
+**What the product does.** For a placement of a household with children, and only once consent is recorded as given, the product drafts **one notification per recipient**: one for each school recorded for the children, listing only that school's pupils; one for the children's GP practice; and one for the health visitor. It does not name a GP practice or health visitor, because it holds no record of them, and it says so to the officer ("This system records no GP practice or health visitor: find them from the case system."). It does not name the children: it leaves a placeholder for their names, with their ages.
 
-**What the officer sees** (the full draft):
+**What the officer sees** (the draft to one school; ⟨⟩ marks what the product fills in):
 
 ```text
-To: the children's school(s), GP practice and health visitor
+To: ⟨school name⟩
 Notification of a temporary accommodation placement (Housing Act 1996 s213AA)
 
-With the parent's consent (⟨adult who gave consent⟩, recorded ⟨date⟩), ⟨placing council's name⟩ tells you that the family has been placed in temporary accommodation from ⟨placement start date⟩.
-Schools: ⟨names of every school recorded for the household, separated by "; ", or "none recorded"⟩
-New address: ⟨full address of the property⟩
+With the consent of ⟨person recorded as answering⟩ (an adult in the household), recorded ⟨date⟩, ⟨placing council's name⟩ tells you that a pupil at your school has been placed with their family in temporary accommodation from ⟨placement start date⟩.
+Pupil: [name from the case system], aged ⟨age⟩
+New address: ⟨full address of the property, or the withheld wording in 9.5⟩
 Our reference: ⟨case reference⟩
 Contact: ⟨deciding officer's name⟩, ⟨placing council's name⟩
 ```
 
-(For a record made under an earlier version of the product, where consent was a tick-box, the bracket "(⟨adult⟩, recorded ⟨date⟩)" is left out.)
+(With more than one pupil at the school: "pupils at your school have been placed …" and "Pupils: [names from the case system], aged ⟨ages⟩".)
 
-Example (invented):
+The drafts to the GP practice and the health visitor:
 
 ```text
-To: the children's school(s), GP practice and health visitor
+To: the children's GP practice [from the case system: not recorded here]
 Notification of a temporary accommodation placement (Housing Act 1996 s213AA)
 
-With the parent's consent (Adult 1, recorded 2 Nov 2026), Demo Borough Council tells you that the family has been placed in temporary accommodation from 2 Nov 2026.
-Schools: Example Primary School; Example Academy
+With the consent of ⟨person recorded as answering⟩ (an adult in the household), recorded ⟨date⟩, ⟨placing council's name⟩ tells you that the family has been placed in temporary accommodation from ⟨placement start date⟩.
+Children: [names from the case system], aged ⟨every child's age⟩
+New address: ⟨as above⟩
+Our reference: ⟨case reference⟩
+Contact: ⟨deciding officer's name⟩, ⟨placing council's name⟩
+```
+
+(the health visitor's begins "To: the health visitor for the family [from the case system: not recorded here]".)
+
+For a record made under an earlier version of the product, where consent was a tick-box, the consent line reads "With the consent recorded under an earlier version of this system (who gave it was not recorded)".
+
+Example (invented; the draft to one of two schools):
+
+```text
+To: Example Primary School
+Notification of a temporary accommodation placement (Housing Act 1996 s213AA)
+
+With the consent of Adult 1 (an adult in the household), recorded 2 Nov 2026, Demo Borough Council tells you that pupils at your school have been placed with their family in temporary accommodation from 2 Nov 2026.
+Pupils: [names from the case system], aged 9, 4
 New address: Flat 2, 10 Example Road, Ilford
 Our reference: DB-2026-0412
 Contact: Sam Example, Demo Borough Council
 ```
 
-Note: it does not name the children. It is one text for all recipients, so the GP and health visitor see every school, and each school sees the others. The product records no GP practice or health visitor, so the officer must find them.
+Until this version the product drafted one text for all recipients, listing every school, so the GP and health visitor saw every school and each school saw the others.
 
 **Legal basis cited.** `Housing Act 1996 s213AA (Children’s Wellbeing and Schools Act 2026), in force 1 Sep 2026: notify within 14 days, with consent`
 
 **Our questions.**
 
-- (a) What must the notification contain? Must it identify each child? Must it go separately to each body?
-- (b) Is sending one combined text to all recipients acceptable from a data protection point of view, or must each recipient get only what concerns them?
-- (c) Is the wording right ("With the parent's consent …")?
+- (a) What must the notification contain? Must it identify each child by name?
+- (b) The product now sends each recipient only what concerns it (a school sees only its own pupils; the GP practice and health visitor see every child's age). Is that the right split, or should the health visitor see only children under five, for example?
+- (c) Is the wording right ("With the consent of ⟨person⟩ (an adult in the household) …")?
 - (d) Who are the right recipients: is it the school, GP and health visitor, or a different or longer list?
 
 **Mark:** ☐ Confirmed · ☐ Change needed · ☐ Remove
@@ -1331,13 +1348,22 @@ Note: it does not name the children. It is one text for all recipients, so the G
 
 ### 9.5 The new address in both notices, where the household fled abuse
 
-**What the product does.** Both drafts include the full address of the property. The product does this even when the household has the "Domestic abuse" flag or a safeguarding exclusion zone.
+**What the product does.** Where the household has the "Domestic abuse" flag or a safeguarding exclusion zone, both drafts **leave the address out by default** and the placement page warns the officer:
+
+> **The household has a safeguarding flag** (a domestic abuse flag and a safeguarding exclusion zone). The new address is left out of the notice to the receiving council. The draft tells the recipient how to ask for it. Include it only if you are sure it is safe to send.
+
+The address line in the draft then reads:
+
+> Address: withheld. The household has a safeguarding flag, so the address is not included in this draft. To obtain it, contact ⟨deciding officer's name⟩, ⟨placing council's name⟩, quoting our reference ⟨case reference⟩.
+
+The officer can put the address in, separately for each notice (the s208 notice; the s213AA notifications), only by a deliberate step: "Include the address in …", with a reason of at least 20 characters ("Why the recipient needs the address, and how you checked it is safe"). That choice is a sealed record with their name and the time, shown on the placement page and in the audit pack. Nothing is sent by the product either way.
 
 **Legal basis cited.** None.
 
 **Our questions.**
 
-- (a) Must the address be included? If so, should the product warn the officer, or withhold the draft, where there is a domestic abuse flag or an exclusion zone?
+- (a) Must the address be included in either notice? If so, in which circumstances may it be withheld, and is "withheld by default, included by a recorded choice" the right safeguard?
+- (b) Should the product ever refuse to include it?
 
 **Mark:** ☐ Confirmed · ☐ Change needed · ☐ Remove
 
@@ -1362,6 +1388,7 @@ Note: it does not name the children. It is one text for all recipients, so the G
 - (a) **Does a statutory review of suitability apply to this accommodation at all?** Our unverified understanding is that s202 gives a review of the suitability of accommodation offered under certain duties (such as the main duty), but not of interim accommodation, which can be challenged only by judicial review. The product does not know which duty applies. If so, the product shows a right that may not exist.
 - (b) Where a review right exists, the product counts 21 days from the placement start, but the citation says "of the decision". Our unverified understanding is that the period runs from when the household is **notified** of the decision. Which date should it use?
 - (c) Is "window closed" safe, given that a council may accept a late request?
+- (d) When the household refuses the offer, or the placement is cancelled or its hold lapses before anyone moves in, the product stops showing the notices and the six-week deadline as applying, but leaves this review deadline as it was. Should it? (A household may want a review of the suitability of an offer it refused.)
 
 **Mark:** ☐ Confirmed · ☐ Change needed · ☐ Remove
 

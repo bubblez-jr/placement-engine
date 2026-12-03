@@ -1238,7 +1238,10 @@ function validateSixWeekPlan(input, ctx) {
   if (!isRealDate(m.targetDate)) error("moveon-targetDate", "Enter the date the family should move on by.");
   else if (isRealDate(input.startDate) && m.targetDate < input.startDate) error("moveon-targetDate", "The move-on date cannot be before the placement starts.");
   else if (lastDay && m.targetDate > lastDay)
-    error("moveon-targetDate", `The move-on date must be no later than ${formatDate(lastDay)}, the end of the ${limit / 7}-week limit.`);
+    error(
+      "moveon-targetDate",
+      `The move-on date must be no later than ${formatDate(lastDay)}, the end of the ${limit / 7}-week limit counted from the planned start (provisional: it is counted from the move-in once that is recorded).`
+    );
   if (!m.route || !(m.route in MOVE_ON_ROUTE_LABEL)) error("moveon-route", "Choose the route being pursued for the move.");
   else if (m.route === "other" && (m.routeNote ?? "").trim().length < 5) error("moveon-routeNote", "Describe the route being pursued.");
   if (!m.ownerUserId || !ctx.owners.some((o) => o.id === m.ownerUserId)) error("moveon-owner", "Choose the named person who owns the move-on plan.");
@@ -1522,7 +1525,7 @@ function validateExtension(p, input, ctx) {
     if (p.sixWeekRule && d > sharedStayLimitDate(p))
       warning(
         "ext-newEnd",
-        `This takes the family past the six-week limit for shared accommodation on ${formatDate(sharedStayLimitDate(p))}.${p.moveOnPlan ? ` The move-on plan says they move by ${formatDate(p.moveOnPlan.targetDate)}.` : ""}`
+        `This takes the family past the six-week limit for shared accommodation on ${sixWeekLimitText(sixWeekLimit(p))}.${p.moveOnPlan ? ` The move-on plan says they move by ${formatDate(p.moveOnPlan.targetDate)}.` : ""}`
       );
     if (ctx.property?.availableUntil && d > ctx.property.availableUntil)
       warning(
@@ -1576,13 +1579,20 @@ function validateDeferral(a, p, input) {
 }
 function sharedStayDay(p, now) {
   if (!p.sixWeekRule || ["refused", "cancelled", "hold_expired"].includes(p.state)) return null;
-  const start = p.checkedInOn ?? p.startDate;
+  const start = sixWeekLimit(p).countedFrom;
   const end = p.movedOutOn ?? ukDate(now);
   const day = Math.max(0, daysBetween(start, end));
   return { day, limit: p.limitDays, ended: !!p.movedOutOn, breached: day > p.limitDays };
 }
+function sixWeekLimit(p) {
+  const from = p.checkedInOn ?? p.startDate;
+  return { date: addDays(from, p.limitDays), countedFrom: from, provisional: !p.checkedInOn };
+}
+function sixWeekLimitText(l) {
+  return `${formatDate(l.date)} (${l.provisional ? `provisional: counted from the planned start, ${formatDate(l.countedFrom)}, until the move-in is recorded` : `counted from the move-in on ${formatDate(l.countedFrom)}`})`;
+}
 function sharedStayLimitDate(p) {
-  return addDays(p.checkedInOn ?? p.startDate, p.limitDays);
+  return sixWeekLimit(p).date;
 }
 
 // src/engine/tasks.ts
@@ -1726,7 +1736,7 @@ function caseTasks(c, now) {
   }
   const stay = sharedStayDay(p, now);
   if (stay && live2) {
-    const start = p.checkedInOn ?? p.startDate;
+    const start = sixWeekLimit(p).countedFrom;
     const owner = p.moveOnPlan ? { kind: "user", ...p.moveOnPlan.owner } : c.decider;
     const basis = `Homelessness (Suitability of Accommodation) (England) Order 2003: no more than ${p.limitDays / 7} weeks`;
     const opens = (day) => today >= addDays(start, day - pol.bnbReviewEveryDays);
@@ -1747,7 +1757,7 @@ function caseTasks(c, now) {
     const steps = [
       [pol.bnbManagerDay, "bnb_manager", `Day ${pol.bnbManagerDay} in shared accommodation: manager to review the move-on plan`, role("team_manager"), false],
       [pol.bnbUrgentDay, "bnb_urgent", `Urgent: ${p.limitDays - pol.bnbUrgentDay} days left before the six-week limit`, role("team_manager"), true],
-      [p.limitDays, "bnb_limit", "Six-week limit reached: head of service to act on the breach", role("head_of_service"), true]
+      [p.limitDays, "bnb_limit", "Last day of the six-week limit: head of service to act before the family goes over it", role("head_of_service"), true]
     ];
     for (const [day, kind, title, who, urgent] of steps) {
       if (!opens(day)) continue;
@@ -1756,7 +1766,7 @@ function caseTasks(c, now) {
         id: `${kind.replace("_", "-")}:${c.seq}`,
         kind,
         title: `${title} (${p.propertyLabel})`,
-        detail: kind === "bnb_limit" && stay.breached ? `Over the limit: ${stay.day} days used of ${stay.limit}. The dates come from the sealed move-in record, so the breach cannot be lost.` : `${stay.day} of ${stay.limit} days used.`,
+        detail: kind === "bnb_limit" && stay.breached ? `Over the limit: ${stay.day} days used of ${stay.limit}. The dates come from the sealed move-in record, so the breach cannot be lost.` : `${stay.day} of ${stay.limit} days used. Six-week limit ${sixWeekLimitText(sixWeekLimit(p))}; over the limit from the day after.`,
         basis,
         owner: who,
         due: endOfDay(addDays(start, day)),
@@ -1952,7 +1962,7 @@ function consentSummary(v) {
 }
 function clocksNow(chain, rec) {
   const { now, updates } = currentConsent(chain, rec);
-  const sealed = rec.snapshot.clocks;
+  const sealed = rec.snapshot.clocks.map((c) => c.key === "bnb-limit" ? limitClockNow(chain, rec, c) : c);
   if (updates.length === 0 || now.kind !== "record") return sealed;
   const status = now.consent.status;
   return sealed.map((c) => {
@@ -1962,6 +1972,29 @@ function clocksNow(chain, rec) {
     if (c.key === "s213aa" && status === "given") return { ...c, label: "Notify the children's school(s), GP and health visitor" };
     return c;
   });
+}
+function moveInOf(chain, rec) {
+  let on;
+  for (const e of eventsAbout(chain, rec.seq)) {
+    const b = e.snapshot.event;
+    if (b.type === "placement_transition" && b.details.action === "check_in") on = b.details.checkedInOn;
+  }
+  return on;
+}
+function sixWeekLimitOf(chain, rec) {
+  const base = placementBaseOf(rec);
+  if (!base?.sixWeekRule) return null;
+  return sixWeekLimit({ startDate: base.startDate, limitDays: base.limitDays, checkedInOn: moveInOf(chain, rec) });
+}
+function limitClockNow(chain, rec, c) {
+  const base = placementBaseOf(rec);
+  const limitDays = base?.limitDays ?? daysBetween(rec.snapshot.decision.startDate, c.due);
+  const l = sixWeekLimit({ startDate: rec.snapshot.decision.startDate, limitDays, checkedInOn: moveInOf(chain, rec) });
+  return {
+    ...c,
+    due: l.date,
+    label: `${c.label} (${l.provisional ? "provisional: counted from the planned start until the move-in is recorded" : `counted from the move-in on ${formatDate(l.countedFrom)}`})`
+  };
 }
 var SEEDED_NOTE = "Seeded demo history";
 var EXPORT_FORMAT_LABEL = {
@@ -2120,12 +2153,14 @@ function describeEvent(e) {
       return `Task cancelled: ${b.title}. Reason: \u201C${b.reason}\u201D`;
     case "staff_changed":
       return staffChangeText(b.change, b.member, b.previousRole);
+    case "notice_address_released":
+      return `The officer chose to include the new address in the draft ${b.notice === "s208" ? "notice to the receiving council" : "notifications to school, GP and health visitor"}, although the household has a safeguarding flag. Reason: ${quoted(b.reason)}`;
     case "records_exported":
       return `Exported ${EXPORT_FORMAT_LABEL[b.format]}${b.records !== void 0 ? ` (${b.records} placement${b.records === 1 ? "" : "s"})` : ""}, ${b.delivery === "download" ? "downloaded as a file" : "copied out to paste elsewhere"}. Content fingerprint ${b.contentSha256.slice(0, 16)}.`;
   }
   return "";
 }
-function termsRows(r) {
+function termsRows(r, chain) {
   const s = r.snapshot;
   const terms = s.schema === "placement-decision/2" ? s.terms : void 0;
   if (!terms)
@@ -2156,8 +2191,10 @@ function termsRows(r) {
     if (p.moveOnPlan)
       rows.push([
         "Move-on plan",
-        `Move by ${formatDate(p.moveOnPlan.targetDate)} to ${MOVE_ON_ROUTE_LABEL[p.moveOnPlan.route].toLowerCase()}${p.moveOnPlan.routeNote ? ` (${p.moveOnPlan.routeNote})` : ""}. Owner: ${p.moveOnPlan.owner.name}. Six-week limit: ${formatDate(addDays(s.decision.startDate, p.limitDays))}.`
+        `Move by ${formatDate(p.moveOnPlan.targetDate)} to ${MOVE_ON_ROUTE_LABEL[p.moveOnPlan.route].toLowerCase()}${p.moveOnPlan.routeNote ? ` (${p.moveOnPlan.routeNote})` : ""}. Owner: ${p.moveOnPlan.owner.name}.`
       ]);
+    const limit = sixWeekLimitOf(chain, r);
+    if (limit) rows.push(["Six-week limit", `${sixWeekLimitText(limit)}. Worked out from the records, not sealed with the decision.`]);
   }
   return rows;
 }
@@ -3416,7 +3453,7 @@ function caseNoteText(chain, r, now) {
     if (rec) lines.push(`Recommended instead: ${rec.label}.`);
   }
   if (d.reasonText) lines.push(`${d.outcome === "no_suitable" ? "Search steps" : "Officer\u2019s words"}: \u201C${d.reasonText}\u201D`);
-  for (const [k, v] of termsRows(r)) lines.push(`${k}: ${v}`);
+  for (const [k, v] of termsRows(r, chain)) lines.push(`${k}: ${v}`);
   if (approval.status !== "not_required") lines.push(`Manager approval: ${APPROVAL_TEXT[approval.status]}.`);
   if (consentAtDecision(s).kind !== "not_applicable") lines.push(`Consent to notify school, GP and health visitor: ${consentSummary(consent.now)}.`);
   lines.push(`Policy: ${s.ruleset.name}, version ${s.ruleset.version}.`);
@@ -3493,6 +3530,146 @@ function exportFileName(format, r, now) {
   if (format === "placements_csv" || !r) return `placements-${day}.csv`;
   const base = `placement-decision-${r.seq}-${r.snapshot.search.household.caseRef.replace(/[^A-Za-z0-9-]/g, "_")}`;
   return format === "decision_json" ? `${base}.json` : format === "case_note" ? `${base}-case-note.txt` : `${base}.pdf`;
+}
+
+// src/audit/notices.ts
+function placementEnded(p) {
+  if (!p) return null;
+  if (p.state === "refused") return `The household refused the offer (record #${p.refusal?.seq ?? "?"}).`;
+  if (p.state === "cancelled")
+    return p.cancellation?.byRejection ? `The exception was rejected, so the placement was cancelled (record #${p.cancellation.seq}).` : `The placement was cancelled (record #${p.cancellation?.seq ?? "?"}).`;
+  if (p.state === "hold_expired") return `${capital(endedWhy("hold_expired"))}.`;
+  return null;
+}
+var capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+function safeguardingFlags(h) {
+  const out = [];
+  if (h.flags.includes("domestic_abuse")) out.push("a domestic abuse flag");
+  if (h.safeguardingZones.length > 0) out.push(`a safeguarding exclusion zone`);
+  return out;
+}
+function addressReleases(chain, rec) {
+  const out = {};
+  for (const e of eventsAbout(chain, rec.seq)) {
+    const b = e.snapshot.event;
+    if (b.type === "notice_address_released" && !out[b.notice]) out[b.notice] = { seq: e.seq, at: e.snapshot.at, actor: e.snapshot.actor, reason: b.reason };
+  }
+  return out;
+}
+var RELEASE_REASON_MIN_CHARS = 20;
+function consentBlocks(v) {
+  if (v.kind === "record" && v.consent.status === "given") return null;
+  if (v.kind === "legacy" && v.consented) return null;
+  if (v.kind === "record" && v.consent.status === "refused") return `Consent was refused by ${v.consent.givenBy}, so no notification is drafted.`;
+  if (v.kind === "legacy")
+    return "No notification is drafted. Ask an adult in the household and record what they say below: the notification is drafted if they agree.";
+  return "Consent has not been asked yet. Record it below once you have asked, and the notification is drafted if they agree.";
+}
+var plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function noticesOf(chain, rec, now) {
+  const s = rec.snapshot;
+  const d = s.decision;
+  const h = s.search.household;
+  const prop = s.properties.find((p) => p.id === d.chosenPropertyId);
+  const clocks = clocksNow(chain, rec);
+  const placement = placementOf(chain, rec, now);
+  const ended = placementEnded(placement);
+  const safeguarding = safeguardingFlags(h);
+  const releases = addressReleases(chain, rec);
+  const consent = currentConsent(chain, rec).now;
+  const applies = {
+    s208: !!prop && clocks.some((c) => c.key === "s208"),
+    s213aa: !!prop && hasChildren(h)
+  };
+  const by = deciderOf(s);
+  const council = s.ruleset.councilName;
+  const withheld = (notice) => safeguarding.length > 0 && !releases[notice];
+  const addressLine = (notice, label) => withheld(notice) ? `${label}: withheld. The household has a safeguarding flag, so the address is not included in this draft. To obtain it, contact ${by.name}, ${council}, quoting our reference ${h.caseRef}.` : `${label}: ${prop.address}`;
+  const view = { ended, safeguarding, releases, applies, s213aaBlocked: null, s213aaNote: null, drafts: [] };
+  if (!prop || ended) return view;
+  const adults = h.members.filter((m) => m.role === "adult");
+  const children = h.members.filter((m) => m.role === "child");
+  if (applies.s208)
+    view.drafts.push({
+      id: "s208",
+      notice: "s208",
+      recipient: `Housing Department, ${prop.district} Council`,
+      addressWithheld: withheld("s208"),
+      text: `To: Housing Department, ${prop.district} Council
+Notice under section 208 of the Housing Act 1996
+
+${council} has secured accommodation under Part 7 of the Housing Act 1996 for the household below, in your district.
+
+Applicant: [name from the case system]
+Household: ${plural(adults.length, "adult", "adults")}${children.length ? ` and ${plural(children.length, "child", "children")} (ages ${children.map((c) => c.age).join(", ")})` : ""}
+${addressLine("s208", "Address")}
+Accommodation made available from: ${formatDate(d.startDate)}
+Function: interim / main housing duty (confirm from the case)
+Our reference: ${h.caseRef}
+
+Contact: ${by.name}, ${by.roleLabel}, ${council}`
+    });
+  if (applies.s213aa) {
+    view.s213aaBlocked = consentBlocks(consent);
+    if (!view.s213aaBlocked) {
+      const consentLine = consent.kind === "record" ? `With the consent of ${consent.consent.givenBy} (an adult in the household), recorded ${formatDate(consent.consent.recordedAt)}` : "With the consent recorded under an earlier version of this system (who gave it was not recorded)";
+      const heading = "Notification of a temporary accommodation placement (Housing Act 1996 s213AA)";
+      const tail = (n2) => `${addressLine(n2, "New address")}
+Our reference: ${h.caseRef}
+Contact: ${by.name}, ${council}`;
+      const ages = (kids) => kids.map((c) => c.age).join(", ");
+      const schools = /* @__PURE__ */ new Map();
+      for (const dest of h.destinations) {
+        if (dest.kind !== "school") continue;
+        const child = children.find((c) => c.id === dest.personId);
+        if (!child) continue;
+        const key = dest.refId ?? dest.name;
+        const entry = schools.get(key) ?? { name: dest.name, kids: [] };
+        if (!entry.kids.includes(child)) entry.kids.push(child);
+        schools.set(key, entry);
+      }
+      let n = 0;
+      for (const { name, kids } of schools.values()) {
+        n++;
+        view.drafts.push({
+          id: `s213aa-school-${n}`,
+          notice: "s213aa",
+          recipient: name,
+          addressWithheld: withheld("s213aa"),
+          text: `To: ${name}
+${heading}
+
+${consentLine}, ${council} tells you that ${kids.length === 1 ? "a pupil at your school has" : "pupils at your school have"} been placed with their family in temporary accommodation from ${formatDate(d.startDate)}.
+${kids.length === 1 ? "Pupil" : "Pupils"}: [${kids.length === 1 ? "name" : "names"} from the case system], aged ${ages(kids)}
+${tail("s213aa")}`
+        });
+      }
+      const others = [
+        ["s213aa-gp", "The children's GP practice", "To: the children's GP practice [from the case system: not recorded here]"],
+        ["s213aa-hv", "The health visitor", "To: the health visitor for the family [from the case system: not recorded here]"]
+      ];
+      for (const [id, recipient, to] of others)
+        view.drafts.push({
+          id,
+          notice: "s213aa",
+          recipient,
+          addressWithheld: withheld("s213aa"),
+          text: `${to}
+${heading}
+
+${consentLine}, ${council} tells you that the family has been placed in temporary accommodation from ${formatDate(d.startDate)}.
+Children: [names from the case system], aged ${ages(children)}
+${tail("s213aa")}`
+        });
+      const unschooled = children.filter((c) => ![...schools.values()].some((x) => x.kids.includes(c)));
+      const missing = [
+        "This system records no GP practice or health visitor: find them from the case system.",
+        unschooled.length ? `No school is recorded for ${unschooled.length === children.length ? "the children" : `the child${unschooled.length === 1 ? "" : "ren"} aged ${ages(unschooled)}`}: find ${unschooled.length === 1 ? "it" : "them"} from the case system if they attend one.` : ""
+      ].filter(Boolean);
+      view.s213aaNote = missing.join(" ");
+    }
+  }
+  return view;
 }
 
 // src/engine/transfer.ts
@@ -4082,6 +4259,22 @@ async function cmdExtendStay(d, ctx, seq, input) {
   if (issues.some((i) => i.severity === "error")) throw new ValidationError(issues);
   return appendEvent(d, ctx, { rec }, { type: "stay_extended", placementId: placementId(seq), previousEnd: p.currentEnd, newEnd, reason: input.reason.trim() });
 }
+async function cmdReleaseNoticeAddress(d, ctx, seq, input) {
+  assertCan(ctx.user, "act_on_placement");
+  const rec = decisionAt(d, seq);
+  const view = noticesOf(d.chain, rec, ctx.now);
+  const notice = input.notice === "s208" || input.notice === "s213aa" ? input.notice : null;
+  const error = (message, path = "release-reason") => new ValidationError([{ path, severity: "error", message }]);
+  if (!notice) throw error("Choose which notice the address goes into.", "release-notice");
+  if (!view.applies[notice])
+    throw error(notice === "s208" ? "This placement has no notice to another council." : "This placement has no school and health notification.");
+  if (view.ended) throw error(`No notice is drafted for this placement. ${view.ended}`);
+  if (view.safeguarding.length === 0) throw error("The address is already in the draft: the household has no safeguarding flag.");
+  if (view.releases[notice]) throw error(`The address is already included, record #${view.releases[notice].seq}.`);
+  if ((input.reason ?? "").trim().length < RELEASE_REASON_MIN_CHARS)
+    throw error(`Say why the recipient needs the address, and how you checked it is safe to send (at least ${RELEASE_REASON_MIN_CHARS} characters).`);
+  return appendEvent(d, ctx, { rec }, { type: "notice_address_released", notice, reason: input.reason.trim() });
+}
 async function cmdDecideApproval(d, ctx, seq, input) {
   const rec = decisionAt(d, seq);
   const dec = rec.snapshot.decision;
@@ -4424,6 +4617,17 @@ var ROUTES = {
     run: async (rc, input) => {
       const { seq, body } = seqInput(input);
       const r = await cmdPlaceOutOfHours(rc.data, rc.ctx, seq, body);
+      return { data: r.data, result: { seq: r.record.seq } };
+    }
+  },
+  /** Include the new address in a draft notice for a household with a safeguarding flag (a sealed, deliberate choice). */
+  "notice-address": {
+    method: "POST",
+    permission: "act_on_placement",
+    write: true,
+    run: async (rc, input) => {
+      const { seq, body } = seqInput(input);
+      const r = await cmdReleaseNoticeAddress(rc.data, rc.ctx, seq, body);
       return { data: r.data, result: { seq: r.record.seq } };
     }
   },
