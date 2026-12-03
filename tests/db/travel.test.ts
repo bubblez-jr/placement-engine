@@ -3,7 +3,8 @@ import { handleApi, type Deps } from '../../server/handler'
 import { serverTravel } from '../../server/travel'
 import type { SearchResult } from '../../src/engine/types'
 import { harness, type Harness, type Member, type TestCouncil } from './harness'
-import { household, stateOf } from './flows'
+import type { SyncPage } from '../../src/hosted/sync'
+import { household } from './flows'
 
 // C.2: in hosted mode TravelTime is called from the server, behind sign-in,
 // with a daily cap per council recorded in travel_usage. TravelTime itself is
@@ -50,7 +51,8 @@ async function searchAs(m: Member): Promise<SearchResult> {
   const r = await call('search', m, { household: household() })
   expect(r.status, r.text).toBe(200)
   const id = (r.body.result as { searchId: string }).searchId
-  return stateOf(r).searches.find(s => s.id === id)!
+  // A small council: the whole state, the new search included, fits in the command's first page.
+  return (r.body.sync as SyncPage).searches.find(s => s.search.id === id)!.search
 }
 
 beforeAll(async () => {
@@ -121,7 +123,7 @@ describe('journey times in hosted mode', () => {
       off,
     )
     const body = JSON.parse(await res.text())
-    const s = (body.state.data.searches as SearchResult[]).find(x => x.id === body.result.searchId)!
+    const s = (body.sync as SyncPage).searches.find(x => x.search.id === body.result.searchId)!.search
     expect(s.travelProvider.fallback?.code).toBe('not_configured')
     expect(vendorCalls.length).toBe(before)
   })

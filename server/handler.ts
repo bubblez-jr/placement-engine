@@ -12,7 +12,8 @@ import { CRON_OPS, routeFor, type RouteCtx } from './routes'
 import { clientAddress, failedAuthCounter, retryAfter, takeRequest, type FailedAuthCounter } from './limits'
 import { anchorLine, mailAnchors, takeAnchors } from './anchor'
 import { supabaseStaffAdmin, type StaffAdmin } from './staff'
-import { councilRow, loadCouncil, memberRow, persistChange, staffUser, type HostedState } from './state'
+import { councilRow, loadCouncil, memberRow, persistChange, staffUser } from './state'
+import { cursorFromQuery, jsonBytes, pageFor, parseCursor } from './sync'
 import { serverTravel, type ServerTravel } from './travel'
 import { resendSender, type EmailSender } from './email'
 import { runReminders, sendUrgentAfterCommit } from './reminders'
@@ -147,10 +148,6 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   return v as Record<string, unknown>
 }
 
-export function stateView(council: { id: string; name: string; synthetic: boolean }, revision: number, data: HostedState['data']): HostedState {
-  return { revision, council: { id: council.id, name: council.name, synthetic: council.synthetic }, data }
-}
-
 /** Handle one API request. `deps` is null when hosted mode is not configured. */
 export async function handleApi(req: Request, deps: Deps | { missing: string[] }): Promise<Response> {
   const started = Date.now()
@@ -215,7 +212,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
     return done(405, { ok: false, code: 'method_not_allowed', message: `Use ${route.method}.` } satisfies ErrorBody, 'method_not_allowed')
 
   let revisionSeen: number | null = null
-  let after: { councilId: string; name: string; data: HostedState['data']; now: string } | null = null
+  let after: { councilId: string; name: string; data: AppData; now: string } | null = null
   let claimsSeen: Record<string, unknown> | null = null
   let basis: number | null = null
   const address = clientAddress(req)
@@ -252,6 +249,8 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
     const body = route.method === 'POST' ? await readBody(req) : {}
     basis = Number.isInteger(body.basis) ? (body.basis as number) : null
     const input = route.method === 'POST' ? ((body.input && typeof body.input === 'object' ? body.input : {}) as Record<string, unknown>) : {}
+    // What the browser already holds (a hint, checked against the council's own chain): a write answers with what it lacks.
+    const have = route.write ? parseCursor(body.have) : op === 'state' ? cursorFromQuery(url.searchParams) : null
 
     const out = await asCaller(deps.db, { claims: verified.claims, write: route.write }, async tx => {
       // Council and role come from the membership table, as row-level security lets the caller see it.
@@ -283,8 +282,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       if (op === 'state') {
         const known = Number(url.searchParams.get('known') ?? '-1')
         if (known === council.revision) return { status: 200, payload: { ok: true, unchanged: true, revision: council.revision } }
-        const data = await loadCouncil(tx, council)
-        return { status: 200, payload: { ok: true, state: stateView(council, council.revision, data) } }
+        return { status: 200, payload: { ok: true, sync: await pageFor(tx, council, have, { budget: deps.config.pageBytes }) } }
       }
 
       const now = deps.now().toISOString()
@@ -305,11 +303,14 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } }
       after = { councilId: council.id, name: council.name, data: result.data, now }
       await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange, supplierChange: route.supplierChange })
-      const revision = council.revision + 1
-      return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } }
+      // The answer: the command's result and what the browser lacks, read back inside this transaction (it sees its own writes).
+      const changed = (await councilRow(tx, council.id))!
+      const out = result.result ?? null
+      const sync = await pageFor(tx, changed, have, { budget: deps.config.pageBytes, reserved: jsonBytes(out) })
+      return { status: 200, payload: { ok: true, result: out, sync } }
     })
     // After the commit: urgent reminders for this council. It cannot change or undo the officer's action, and it never throws.
-    const committed = after as { councilId: string; name: string; data: HostedState['data']; now: string } | null
+    const committed = after as { councilId: string; name: string; data: AppData; now: string } | null
     // The answer waits for it at most the budget (a slow email service must not hold the officer's screen, or run the
     // function past its time limit); anything still in flight is claimed and is picked up by the next scheduled run.
     if (committed) {

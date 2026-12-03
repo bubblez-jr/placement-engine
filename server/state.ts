@@ -3,6 +3,7 @@ import type { ChainRecord } from '../src/audit/chain'
 import type { ChainPayload } from '../src/audit/snapshot'
 import type { Property, SearchResult, StaffRole, StaffUser, Supplier } from '../src/engine/types'
 import type { AppData, HashedRuleset } from '../src/store/data'
+import { RECENT_SEARCHES } from '../src/hosted/sync'
 import type { Tx } from './db'
 
 // A council's state, loaded into the same AppData the demo keeps in the
@@ -10,8 +11,8 @@ import type { Tx } from './db'
 // else. Every query names the council as well, although row-level security
 // already limits every table to the caller's council.
 
-/** How many recent searches a client holds, as in the demo store. */
-export const RECENT_SEARCHES = 40
+/** How many recent searches a client holds, as in the demo store (and the browser's merged copy in hosted mode). */
+export { RECENT_SEARCHES }
 
 export interface CouncilRow {
   id: string
@@ -34,13 +35,6 @@ export interface MemberRow {
   mfaExempt: boolean
   createdAt: string
   updatedAt: string
-}
-
-/** What the browser receives: the council's data and the revision it reflects. */
-export interface HostedState {
-  revision: number
-  council: { id: string; name: string; synthetic: boolean }
-  data: AppData
 }
 
 export class StateError extends Error {
@@ -110,7 +104,7 @@ export async function loadCouncil(tx: Tx, council: CouncilRow, opts: { searchIds
   const properties = await tx.query<{ body: string }>(`select body::text as body from placement.properties where council_id = $1 order by id`, [id])
   const suppliers = await tx.query<{ body: string }>(`select body::text as body from placement.suppliers where council_id = $1 order by id`, [id])
   const recent = await tx.query<{ id: string; body: string }>(
-    `select id, body::text as body from placement.searches where council_id = $1 and (id = any($3::text[]) or id in (select id from placement.searches where council_id = $1 order by created_at desc, id desc limit $2)) order by created_at desc, id desc`,
+    `select id, body::text as body from placement.searches where council_id = $1 and (id = any($3::text[]) or id in (select id from placement.searches where council_id = $1 order by ord desc limit $2)) order by ord desc`,
     [id, RECENT_SEARCHES, opts.searchIds ?? []],
   )
   const chain = await tx.query<{ seq: number; prev_hash: string; row_hash: string; payload: string }>(

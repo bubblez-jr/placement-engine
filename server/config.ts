@@ -3,6 +3,7 @@
 // nothing is read or written. Nothing here falls back to an open default.
 
 import { DEFAULT_LIMITS, type RateLimits } from './limits'
+import { DEFAULT_PAGE_BYTES, MIN_PAGE_BYTES } from './sync'
 
 export interface HostedConfig {
   /** Postgres connection as the `placement_api` login role (never the owner or a superuser) */
@@ -35,6 +36,11 @@ export interface HostedConfig {
   rateLimits: RateLimits
   /** Where every council's daily anchor is also emailed (the operator's copy outside the database); empty: none */
   anchorEmailTo: string[]
+  /**
+   * The most an answer carries of the council's state, in bytes of JSON (server/sync.ts): about 1.5 MB. Lower only on a
+   * local run (API_PAGE_BYTES, to exercise paging); never on Vercel, where a smaller page only means more requests.
+   */
+  pageBytes: number
 }
 
 export type ConfigResult = { ok: true; config: HostedConfig } | { ok: false; missing: string[] }
@@ -55,6 +61,12 @@ const EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/
 function limit(env: Env, name: string, fallback: number, max: number): number {
   const v = Number((env[name] ?? '').trim() || NaN)
   return Number.isInteger(v) && v >= 1 && v <= max ? v : fallback
+}
+
+/** A local run's page budget: API_PAGE_BYTES within bounds, never above the default. */
+function pageBytesOf(env: Env): number {
+  const v = Number((env.API_PAGE_BYTES ?? '').trim() || NaN)
+  return Number.isInteger(v) && v >= MIN_PAGE_BYTES && v <= DEFAULT_PAGE_BYTES ? v : DEFAULT_PAGE_BYTES
 }
 
 export function readConfig(env: Env): ConfigResult {
@@ -96,6 +108,7 @@ export function readConfig(env: Env): ConfigResult {
         .map(x => x.trim())
         .filter(x => EMAIL.test(x) && x.length <= 320)
         .slice(0, 5),
+      pageBytes: deployed ? DEFAULT_PAGE_BYTES : pageBytesOf(env),
     },
   }
 }

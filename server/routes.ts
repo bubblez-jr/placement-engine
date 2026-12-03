@@ -166,7 +166,7 @@ export const ROUTES = {
     light: true,
     run: async rc => ({ result: { emailConfigured: rc.emailConfigured, reminders: await remindersFor(rc.tx, rc.council.id, rc.me.userId) } }),
   },
-  /** The council's state, unless the browser already holds this revision. */
+  /** What the browser lacks of the council's state, one page at a time (server/sync.ts); "unchanged" if it holds this revision. */
   state: { method: 'GET', permission: null, write: false, run: async () => ({}) },
   search: {
     method: 'POST',

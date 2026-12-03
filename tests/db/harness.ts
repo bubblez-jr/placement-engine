@@ -13,6 +13,7 @@ import type { HostedConfig } from '../../server/config'
 import { createDb } from '../../server/db'
 import { handleApi, type Deps } from '../../server/handler'
 import type { StaffAdmin } from '../../server/staff'
+import { catchUp, cursorQuery, type Cursor, type SyncPage } from '../../src/hosted/sync'
 
 // Test harness for the database suite: a key set we sign tokens with (standing
 // in for the project's published keys), the API handler wired to the real
@@ -67,8 +68,32 @@ export interface TestCouncil {
 
 export interface ApiReply {
   status: number
-  body: Record<string, unknown> & { ok?: boolean; code?: string; message?: string; result?: unknown; state?: { revision: number; data: unknown } }
+  /**
+   * The answer. Unless `raw` was asked for, an answer carrying a page of the council's state (`sync`) is followed up as
+   * the browser does (src/hosted/sync.ts: GET state with the cursor until complete) and `state` is the merged copy.
+   */
+  body: Record<string, unknown> & {
+    ok?: boolean
+    code?: string
+    message?: string
+    result?: unknown
+    state?: { revision: number; data: unknown }
+    sync?: SyncPage
+  }
   text: string
+  /** Every answer this call took, the first included: status, size in bytes, the page */
+  pages?: { status: number; bytes: number; sync?: SyncPage }[]
+}
+
+export interface CallOptions {
+  method?: 'GET' | 'POST'
+  basis?: number
+  query?: string
+  headers?: Record<string, string>
+  /** The answer as sent: no follow-up pages, no merged state */
+  raw?: boolean
+  /** The cursor to send (a command's `have`, or the state query) */
+  have?: Cursor
 }
 
 export interface Harness {
@@ -77,12 +102,7 @@ export interface Harness {
   owner: pg.Pool
   superuser: pg.Pool
   invited: string[]
-  call(
-    op: string,
-    token: string | null,
-    input?: Record<string, unknown>,
-    opts?: { method?: 'GET' | 'POST'; basis?: number; query?: string; headers?: Record<string, string> },
-  ): Promise<ApiReply>
+  call(op: string, token: string | null, input?: Record<string, unknown>, opts?: CallOptions): Promise<ApiReply>
   council(label: string, opts?: { properties?: (p: Property[]) => Property[]; synthetic?: boolean; roles?: StaffRole[] }): Promise<TestCouncil>
   member(council: string, role: StaffRole, opts?: { active?: boolean; mfaExempt?: boolean; name?: string }): Promise<Member>
   token(userId: string, claims?: Record<string, unknown>, opts?: Parameters<typeof signToken>[2]): Promise<string>
@@ -106,6 +126,7 @@ export const testConfig = (over: Partial<HostedConfig> = {}): HostedConfig => ({
   // High enough for the races and the route matrices; the limits themselves are tested with low ones (tests/db/limits.test.ts).
   rateLimits: { memberPerMinute: 100_000, addressPerMinute: 100_000, heavyPerMinute: 100_000, failedAuthPerMinute: 100_000 },
   anchorEmailTo: [],
+  pageBytes: 1_500_000,
   ...over,
 })
 
@@ -159,16 +180,40 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
     token,
     member,
     async call(op, tok, input = {}, o = {}) {
-      const method = o.method ?? (['session', 'state', 'verify', 'staff', 'travel', 'my-reminders'].includes(op) ? 'GET' : 'POST')
-      const headers: Record<string, string> = { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(o.headers ?? {}) }
-      const req = new Request(`http://local/api/v1?op=${encodeURIComponent(op)}${o.query ?? ''}`, {
-        method,
-        headers: method === 'POST' ? { ...headers, 'content-type': 'application/json' } : headers,
-        body: method === 'POST' ? JSON.stringify({ input, ...(o.basis !== undefined ? { basis: o.basis } : {}) }) : undefined,
-      })
-      const res = await handleApi(req, deps)
-      const text = await res.text()
-      return { status: res.status, body: JSON.parse(text), text }
+      const once = async (op: string, input: Record<string, unknown>, o: CallOptions): Promise<ApiReply> => {
+        const method = o.method ?? (['session', 'state', 'verify', 'staff', 'travel', 'my-reminders'].includes(op) ? 'GET' : 'POST')
+        const headers: Record<string, string> = { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(o.headers ?? {}) }
+        const cursor = o.have && method === 'GET' ? `&${new URLSearchParams(cursorQuery(o.have))}` : ''
+        const req = new Request(`http://local/api/v1?op=${encodeURIComponent(op)}${o.query ?? ''}${cursor}`, {
+          method,
+          headers: method === 'POST' ? { ...headers, 'content-type': 'application/json' } : headers,
+          body:
+            method === 'POST'
+              ? JSON.stringify({ input, ...(o.basis !== undefined ? { basis: o.basis } : {}), ...(o.have ? { have: o.have } : {}) })
+              : undefined,
+        })
+        const res = await handleApi(req, deps)
+        const text = await res.text()
+        const body = JSON.parse(text)
+        return { status: res.status, body, text, pages: [{ status: res.status, bytes: Buffer.byteLength(text), sync: body.sync }] }
+      }
+      const first = await once(op, input, o)
+      if (o.raw || !first.body.sync) return first
+      // As the browser does: ask until complete, then hand back the merged copy.
+      const pages = first.pages!
+      let texts = first.text
+      const held = await catchUp(
+        null,
+        async c => {
+          const r = await once('state', {}, { method: 'GET', have: c })
+          if (r.status !== 200) throw new Error(`state page refused: ${r.text.slice(0, 300)}`)
+          pages.push(...r.pages!)
+          texts += r.text
+          return r.body.sync!
+        },
+        { first: first.body.sync },
+      )
+      return { ...first, text: texts, pages, body: { ...first.body, state: { revision: held.revision, council: held.council, data: held.data } } }
     },
     async council(label, o = {}) {
       const now = new Date().toISOString()

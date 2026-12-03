@@ -240,6 +240,7 @@ describe('the database’s own functions', () => {
     'refuse_change()': [],
     'reminder_council(uuid)': ['placement_reminder'],
     'reminder_councils()': ['placement_reminder'],
+    'search_ord()': [],
   }
   const ROLES = ['placement_app', 'placement_anchor', 'placement_reminder', 'placement_api', 'anon', 'authenticated', 'service_role', 'public_probe']
 
