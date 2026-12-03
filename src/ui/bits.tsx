@@ -348,6 +348,7 @@ export function ScoreBar({ criteria, score, height = 12 }: { criteria: Criterion
           <span
             key={c.key}
             tabIndex={0}
+            role="img"
             aria-label={`${c.label}: ${c.contribution.toFixed(1)} points`}
             onMouseEnter={() => setHover(c.key)}
             onFocus={() => setHover(c.key)}

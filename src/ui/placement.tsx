@@ -1004,162 +1004,163 @@ export function TaskList({ tasks, showCase = true, empty: emptyText }: { tasks: 
   }
   const propLabel = (id?: string) => data.properties.find(p => p.id === id)?.label
   return (
-    <ul className="divide-y divide-[var(--rule)]">
-      {flash && (
-        <li role="status" className="px-4 py-2 text-sm text-good sm:px-5">
-          {flash}
-        </li>
-      )}
-      {tasks.map(t => {
-        const ownerCtx = t.owner.kind === 'user' ? { taskOwnerUserId: t.owner.userId } : { taskOwnerRole: t.owner.role }
-        const canComplete = t.status === 'open' && t.closesBy !== 'approval' && check(user, 'complete_task', ownerCtx).ok
-        const canReassign = t.status === 'open' && check(user, 'reassign_task').ok
-        const canCancel = t.status === 'open' && t.closesBy !== 'approval' && check(user, 'cancel_task').ok
-        const isOpen = open?.id === t.id
-        return (
-          <li key={t.id} className="grid gap-2 px-4 py-3 sm:px-5" data-task={t.id}>
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={`font-semibold ${t.status !== 'open' ? 'text-muted' : ''}`}>{t.title}</span>
-                  {t.urgent && t.status === 'open' && <span className="chip chip-bad">Urgent</span>}
+    <>
+      {/* Always in the page, so screen readers announce the message when it appears. */}
+      <p role="status" className={flash ? 'px-4 py-2 text-sm text-good sm:px-5' : 'sr-only'}>
+        {flash}
+      </p>
+      <ul className="divide-y divide-[var(--rule)]">
+        {tasks.map(t => {
+          const ownerCtx = t.owner.kind === 'user' ? { taskOwnerUserId: t.owner.userId } : { taskOwnerRole: t.owner.role }
+          const canComplete = t.status === 'open' && t.closesBy !== 'approval' && check(user, 'complete_task', ownerCtx).ok
+          const canReassign = t.status === 'open' && check(user, 'reassign_task').ok
+          const canCancel = t.status === 'open' && t.closesBy !== 'approval' && check(user, 'cancel_task').ok
+          const isOpen = open?.id === t.id
+          return (
+            <li key={t.id} className="grid gap-2 px-4 py-3 sm:px-5" data-task={t.id}>
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`font-semibold ${t.status !== 'open' ? 'text-muted' : ''}`}>{t.title}</span>
+                    {t.urgent && t.status === 'open' && <span className="chip chip-bad">Urgent</span>}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted">
+                    <span>{TASK_KIND_LABEL[t.kind]}</span>
+                    {showCase && t.seq !== undefined && (
+                      <button className="link text-xs" onClick={() => go({ view: 'decision', seq: t.seq! })}>
+                        Case {t.caseRef}
+                      </button>
+                    )}
+                    {showCase && t.seq === undefined && t.propertyId && <span>{propLabel(t.propertyId)}</span>}
+                    <span>Owner: {ownerLabel(t.owner)}</span>
+                    <span className="num">
+                      Due {formatDateTime(t.due)}
+                      {t.status === 'open' ? ` · ${dueText(t, now)}` : ''}
+                    </span>
+                  </div>
+                  {t.detail && <p className="mt-1 text-sm text-muted">{t.detail}</p>}
+                  {t.completion && (
+                    <p className="mt-1 text-sm">
+                      Done by {t.completion.actor.name}, {formatDateTime(t.completion.at)}: “{t.completion.evidence}” Reference {t.completion.reference}.
+                    </p>
+                  )}
+                  {t.closedBy && <p className="mt-1 text-sm text-muted">{t.closedBy}.</p>}
+                  {t.cancellation && (
+                    <p className="mt-1 text-sm text-muted">
+                      Cancelled by {t.cancellation.actor.name}, {formatDateTime(t.cancellation.at)}: “{t.cancellation.reason}”
+                    </p>
+                  )}
+                  {t.reassignments.length > 0 && (
+                    <p className="mt-1 text-xs text-muted">
+                      Reassigned by {t.reassignments[t.reassignments.length - 1].actor.name}: “{t.reassignments[t.reassignments.length - 1].note}”
+                    </p>
+                  )}
                 </div>
-                <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted">
-                  <span>{TASK_KIND_LABEL[t.kind]}</span>
-                  {showCase && t.seq !== undefined && (
-                    <button className="link text-xs" onClick={() => go({ view: 'decision', seq: t.seq! })}>
-                      Case {t.caseRef}
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <TaskStatusChip t={t} />
+                </div>
+              </div>
+              {t.status === 'open' && (
+                <div className="flex flex-wrap gap-2">
+                  {t.closesBy === 'approval' && t.seq !== undefined && showCase && (
+                    <button className="btn btn-sm" onClick={() => go({ view: 'decision', seq: t.seq! })}>
+                      Open the decision to approve or reject
                     </button>
                   )}
-                  {showCase && t.seq === undefined && t.propertyId && <span>{propLabel(t.propertyId)}</span>}
-                  <span>Owner: {ownerLabel(t.owner)}</span>
-                  <span className="num">
-                    Due {formatDateTime(t.due)}
-                    {t.status === 'open' ? ` · ${dueText(t, now)}` : ''}
-                  </span>
+                  {canComplete && (
+                    <button className="btn btn-sm" data-action="complete" onClick={() => begin(t.id, 'complete')}>
+                      Mark done
+                    </button>
+                  )}
+                  {canReassign && (
+                    <button className="btn btn-sm" data-action="reassign" onClick={() => begin(t.id, 'reassign')}>
+                      Reassign
+                    </button>
+                  )}
+                  {canCancel && (
+                    <button className="btn btn-sm btn-quiet" data-action="cancel" onClick={() => begin(t.id, 'cancel')}>
+                      Cancel task
+                    </button>
+                  )}
                 </div>
-                {t.detail && <p className="mt-1 text-sm text-muted">{t.detail}</p>}
-                {t.completion && (
-                  <p className="mt-1 text-sm">
-                    Done by {t.completion.actor.name}, {formatDateTime(t.completion.at)}: “{t.completion.evidence}” Reference {t.completion.reference}.
-                  </p>
-                )}
-                {t.closedBy && <p className="mt-1 text-sm text-muted">{t.closedBy}.</p>}
-                {t.cancellation && (
-                  <p className="mt-1 text-sm text-muted">
-                    Cancelled by {t.cancellation.actor.name}, {formatDateTime(t.cancellation.at)}: “{t.cancellation.reason}”
-                  </p>
-                )}
-                {t.reassignments.length > 0 && (
-                  <p className="mt-1 text-xs text-muted">
-                    Reassigned by {t.reassignments[t.reassignments.length - 1].actor.name}: “{t.reassignments[t.reassignments.length - 1].note}”
-                  </p>
-                )}
-              </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                <TaskStatusChip t={t} />
-              </div>
-            </div>
-            {t.status === 'open' && (
-              <div className="flex flex-wrap gap-2">
-                {t.closesBy === 'approval' && t.seq !== undefined && showCase && (
-                  <button className="btn btn-sm" onClick={() => go({ view: 'decision', seq: t.seq! })}>
-                    Open the decision to approve or reject
-                  </button>
-                )}
-                {canComplete && (
-                  <button className="btn btn-sm" data-action="complete" onClick={() => begin(t.id, 'complete')}>
-                    Mark done
-                  </button>
-                )}
-                {canReassign && (
-                  <button className="btn btn-sm" data-action="reassign" onClick={() => begin(t.id, 'reassign')}>
-                    Reassign
-                  </button>
-                )}
-                {canCancel && (
-                  <button className="btn btn-sm btn-quiet" data-action="cancel" onClick={() => begin(t.id, 'cancel')}>
-                    Cancel task
-                  </button>
-                )}
-              </div>
-            )}
-            {isOpen && open.mode === 'complete' && (
-              <ActionForm
-                id="task-form"
-                submitLabel="Mark done"
-                onCancel={() => setOpen(null)}
-                intro="Say what was done and where the evidence is. It is sealed with your name and the time."
-                validate={() => validateCompletion({ evidence, reference })}
-                onSubmit={async () => {
-                  const r = await completeTask(t.id, { evidence, reference })
-                  setOpen(null)
-                  setFlash(`Task done. Sealed as record #${r.seq}.`)
-                }}
-              >
-                {issues => (
-                  <>
-                    <TextArea id="task-evidence" label="What was done" value={evidence} onChange={setEvidence} issues={issues} />
-                    <TextInput
-                      id="task-reference"
-                      label="Reference (document, email or call)"
-                      value={reference}
-                      onChange={setReference}
-                      issues={issues}
-                      className="max-w-sm"
-                    />
-                  </>
-                )}
-              </ActionForm>
-            )}
-            {isOpen && open.mode === 'reassign' && (
-              <ActionForm
-                id="task-form"
-                submitLabel="Reassign"
-                onCancel={() => setOpen(null)}
-                validate={() => validateReassign(t, choices.find(c => ownerKey(c) === to) ?? null, note)}
-                onSubmit={async () => {
-                  await reassignTask(t.id, { to: choices.find(c => ownerKey(c) === to) ?? null, note })
-                  setOpen(null)
-                  setFlash('Task reassigned.')
-                }}
-              >
-                {issues => (
-                  <>
-                    <Field id="task-to" label="Give it to" issues={issues} className="max-w-sm">
-                      <select {...fieldA11y('task-to', issues)} className="input" value={to} onChange={e => setTo(e.target.value)}>
-                        <option value="">Choose…</option>
-                        {choices.map(c => (
-                          <option key={ownerKey(c)} value={ownerKey(c)}>
-                            {c.kind === 'user' ? `${c.name} (${ROLE_LABEL[c.role].toLowerCase()})` : ownerLabel(c)}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <TextArea id="task-note" label="Note for the new owner" value={note} onChange={setNote} issues={issues} />
-                  </>
-                )}
-              </ActionForm>
-            )}
-            {isOpen && open.mode === 'cancel' && (
-              <ActionForm
-                id="task-form"
-                submitLabel="Cancel the task"
-                onCancel={() => setOpen(null)}
-                validate={() => validateCancel(note)}
-                onSubmit={async () => {
-                  await cancelTask(t.id, { reason: note })
-                  setOpen(null)
-                  setFlash('Task cancelled.')
-                }}
-              >
-                {issues => <TextArea id="task-cancelReason" label="Why it is no longer needed" value={note} onChange={setNote} issues={issues} />}
-              </ActionForm>
-            )}
-          </li>
-        )
-      })}
-    </ul>
+              )}
+              {isOpen && open.mode === 'complete' && (
+                <ActionForm
+                  id="task-form"
+                  submitLabel="Mark done"
+                  onCancel={() => setOpen(null)}
+                  intro="Say what was done and where the evidence is. It is sealed with your name and the time."
+                  validate={() => validateCompletion({ evidence, reference })}
+                  onSubmit={async () => {
+                    const r = await completeTask(t.id, { evidence, reference })
+                    setOpen(null)
+                    setFlash(`Task done. Sealed as record #${r.seq}.`)
+                  }}
+                >
+                  {issues => (
+                    <>
+                      <TextArea id="task-evidence" label="What was done" value={evidence} onChange={setEvidence} issues={issues} />
+                      <TextInput
+                        id="task-reference"
+                        label="Reference (document, email or call)"
+                        value={reference}
+                        onChange={setReference}
+                        issues={issues}
+                        className="max-w-sm"
+                      />
+                    </>
+                  )}
+                </ActionForm>
+              )}
+              {isOpen && open.mode === 'reassign' && (
+                <ActionForm
+                  id="task-form"
+                  submitLabel="Reassign"
+                  onCancel={() => setOpen(null)}
+                  validate={() => validateReassign(t, choices.find(c => ownerKey(c) === to) ?? null, note)}
+                  onSubmit={async () => {
+                    await reassignTask(t.id, { to: choices.find(c => ownerKey(c) === to) ?? null, note })
+                    setOpen(null)
+                    setFlash('Task reassigned.')
+                  }}
+                >
+                  {issues => (
+                    <>
+                      <Field id="task-to" label="Give it to" issues={issues} className="max-w-sm">
+                        <select {...fieldA11y('task-to', issues)} className="input" value={to} onChange={e => setTo(e.target.value)}>
+                          <option value="">Choose…</option>
+                          {choices.map(c => (
+                            <option key={ownerKey(c)} value={ownerKey(c)}>
+                              {c.kind === 'user' ? `${c.name} (${ROLE_LABEL[c.role].toLowerCase()})` : ownerLabel(c)}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <TextArea id="task-note" label="Note for the new owner" value={note} onChange={setNote} issues={issues} />
+                    </>
+                  )}
+                </ActionForm>
+              )}
+              {isOpen && open.mode === 'cancel' && (
+                <ActionForm
+                  id="task-form"
+                  submitLabel="Cancel the task"
+                  onCancel={() => setOpen(null)}
+                  validate={() => validateCancel(note)}
+                  onSubmit={async () => {
+                    await cancelTask(t.id, { reason: note })
+                    setOpen(null)
+                    setFlash('Task cancelled.')
+                  }}
+                >
+                  {issues => <TextArea id="task-cancelReason" label="Why it is no longer needed" value={note} onChange={setNote} issues={issues} />}
+                </ActionForm>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </>
   )
 }
 

@@ -13,12 +13,14 @@ import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { extname, join, resolve } from 'node:path'
 import { siteHeaders, watchCsp } from './lib/site-headers.mjs'
+import { axeCheck, axeSummary } from './lib/axe.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
 const url = process.argv[2] ?? pathToFileURL(resolve('dist-demo/index.html')).href
 const out = p => resolve('screenshots', p)
 const errors = []
 const cspViolations = []
+const axeFound = []
 const simulatedFailures = []
 const checks = {}
 const expect = (name, ok) => {
@@ -110,9 +112,12 @@ const switchUser = async (page, userId) => {
   await signIn(page, userId)
 }
 // Full-page shots from the top, so the sticky rail sits where an officer sees it.
+// Every full-page shot is a screen or state: checked with axe as well (light or dark, desktop or phone, as the page is).
 const shot = async (page, name) => {
   await page.evaluate(() => window.scrollTo(0, 0))
   await page.screenshot({ path: out(name), fullPage: true })
+  await axeCheck(page, name, axeFound)
+  axeFound.checked = (axeFound.checked ?? 0) + 1
 }
 const focusedId = page => page.evaluate(() => document.activeElement?.id ?? '')
 // UK calendar date, as the app works it out (the engine uses Europe/London).
@@ -1238,6 +1243,7 @@ console.log(
       horizontalOverflowPx: overflow,
       errors,
       cspViolations,
+      accessibility: axeSummary(axeFound),
       simulatedNetworkFailures: simulatedFailures.length,
       checksPassed: Object.keys(checks).length - failed.length,
       checksFailed: failed,
@@ -1246,4 +1252,4 @@ console.log(
     2,
   ),
 )
-if (failed.length || cspViolations.length) process.exitCode = 1
+if (failed.length || cspViolations.length || axeSummary(axeFound).serious.length) process.exitCode = 1

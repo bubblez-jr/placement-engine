@@ -21,12 +21,14 @@ import { resolve } from 'node:path'
 import { totp } from './lib/auth-standin.mjs'
 import { startLocalHosted } from './lib/local-hosted.mjs'
 import { watchCsp } from './lib/site-headers.mjs'
+import { axeCheck, axeSummary } from './lib/axe.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
 const out = p => resolve('screenshots/hosted', p)
 mkdirSync(resolve('screenshots/hosted'), { recursive: true })
 const errors = []
 const cspViolations = []
+const axeFound = []
 const expectedFailures = []
 const checks = {}
 const expect = (name, ok) => {
@@ -77,9 +79,12 @@ try {
     await page.goto(stack.base)
     return { ctx, page }
   }
+  // Every full-page shot is a screen or state: checked with axe as well (light or dark, desktop or phone, as the page is).
   const shot = async (page, name) => {
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.screenshot({ path: out(name), fullPage: true })
+    await axeCheck(page, name, axeFound)
+    axeFound.checked = (axeFound.checked ?? 0) + 1
   }
   const measure = async page => {
     const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -501,6 +506,7 @@ console.log(
       horizontalOverflowPx: overflow,
       errors,
       cspViolations,
+      accessibility: axeSummary(axeFound),
       expectedRefusalsLogged: expectedFailures.length,
       checksPassed: Object.values(checks).filter(Boolean).length,
       checksFailed: failed,
@@ -510,4 +516,4 @@ console.log(
     2,
   ),
 )
-process.exit(failed.length || errors.length || cspViolations.length || overflow > 0 ? 1 : 0)
+process.exit(failed.length || errors.length || cspViolations.length || axeSummary(axeFound).serious.length || overflow > 0 ? 1 : 0)

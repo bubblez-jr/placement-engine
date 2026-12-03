@@ -13,16 +13,17 @@
   --hover: #f3f6f5;
   --ink: #0f1f24;
   --muted: #4d5f64;
-  --faint: #7a8a8e;
+  --faint: #5a6a6e;
   --rule: #e1e7e5;
   --rule-strong: #cbd5d3;
+  --field-line: #7a8a8e;
   --accent: #0b6a62;
   --accent-ink: #ffffff;
   --accent-soft: #e2f1ee;
   --accent-line: #a9d6cf;
   --rail: #0b2225;
   --rail-ink: #e3eeec;
-  --rail-muted: #8ea6a3;
+  --rail-muted: #9cb2af;
   --rail-hover: #13323a;
   --rail-active: #184047;
   --rail-accent: #62d2c4;
@@ -55,16 +56,17 @@
     --hover: #152328;
     --ink: #e6eeec;
     --muted: #a3b3b4;
-    --faint: #7b8b8d;
+    --faint: #8d9c9e;
     --rule: #223135;
     --rule-strong: #2f4146;
+    --field-line: #5f7277;
     --accent: #45b8ad;
     --accent-ink: #04201d;
     --accent-soft: #123430;
     --accent-line: #24605a;
     --rail: #071315;
     --rail-ink: #dbe7e5;
-    --rail-muted: #7e9693;
+    --rail-muted: #93aaa7;
     --rail-hover: #0f2427;
     --rail-active: #14353a;
     --rail-accent: #62d2c4;
@@ -96,16 +98,17 @@
   --hover: #152328;
   --ink: #e6eeec;
   --muted: #a3b3b4;
-  --faint: #7b8b8d;
+  --faint: #8d9c9e;
   --rule: #223135;
   --rule-strong: #2f4146;
+  --field-line: #5f7277;
   --accent: #45b8ad;
   --accent-ink: #04201d;
   --accent-soft: #123430;
   --accent-line: #24605a;
   --rail: #071315;
   --rail-ink: #dbe7e5;
-  --rail-muted: #7e9693;
+  --rail-muted: #93aaa7;
   --rail-hover: #0f2427;
   --rail-active: #14353a;
   --rail-accent: #62d2c4;
@@ -202,6 +205,10 @@ body {
   outline-offset: 2px;
   border-radius: 6px;
 }
+/* On the dark rail the ring is drawn in the rail's accent, which stands out from every rail background. */
+.rail-area :focus-visible {
+  outline-color: var(--rail-accent);
+}
 
 @layer components {
   .panel {
@@ -275,7 +282,7 @@ body {
   .input {
     width: 100%;
     min-height: 2.25rem;
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--field-line);
     background: var(--surface);
     color: var(--ink);
     border-radius: 8px;

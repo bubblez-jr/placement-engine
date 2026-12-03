@@ -6,6 +6,7 @@ import { approvalPending } from './engine/placement'
 import { useApp } from './store/app'
 import { useNav, type Route } from './store/nav'
 import { Icon, Logo } from './ui/icons'
+import { useScrollRegions } from './ui/scrollRegions'
 import { Home } from './ui/screens/Home'
 import { NewPlacement } from './ui/screens/NewPlacement'
 import { Results } from './ui/screens/Results'
@@ -126,6 +127,7 @@ export interface ShellExtras {
 
 export function Shell({ extras = {} }: { extras?: ShellExtras }) {
   const { route, go } = useNav()
+  useScrollRegions()
   const { activeRuleset, tasks } = useApp()
   const user = useUser()
   const { auth } = useSession()
@@ -166,7 +168,7 @@ export function Shell({ extras = {} }: { extras?: ShellExtras }) {
     <div className="min-h-screen lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
       <div style={{ background: 'var(--rail)' }}>
         <aside
-          className="lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col"
+          className="rail-area lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col"
           style={{
             color: 'var(--rail-ink)',
             paddingLeft: 'max(16px, env(safe-area-inset-left, 0px))',

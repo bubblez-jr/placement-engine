@@ -34,11 +34,11 @@ import { quoted } from '../../engine/text'
 import { countsText, taskCounts } from '../../engine/tasks'
 import { ConsentFields, ConsentText } from '../consent'
 
-function CopyBox({ id, text }: { id: string; text: string }) {
+function CopyBox({ id, text, label }: { id: string; text: string; label: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'select'>('idle')
   return (
     <div className="grid gap-2">
-      <textarea id={id} readOnly className="input hash min-h-48 !text-[0.82rem] leading-relaxed" value={text} />
+      <textarea id={id} readOnly aria-label={label} className="input hash min-h-48 !text-[0.82rem] leading-relaxed" value={text} />
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -217,7 +217,7 @@ function DraftBox({ draft }: { draft: NoticeDraft }) {
     <div className="grid gap-2" id={`draft-${draft.id}`}>
       <h3 className="text-sm font-semibold">{draft.recipient}</h3>
       {draft.addressWithheld && <p className="text-sm text-muted">The address is withheld from this draft.</p>}
-      <CopyBox id={draft.id} text={draft.text} />
+      <CopyBox id={draft.id} text={draft.text} label={`Draft notice to ${draft.recipient}, to copy`} />
     </div>
   )
 }
@@ -256,7 +256,7 @@ function Notices({ seq, view }: { seq: number; view: NoticesView }) {
           <div className="grid gap-4">
             {warning('s208')}
             {s208.map(d => (
-              <CopyBox key={d.id} id={d.id} text={d.text} />
+              <CopyBox key={d.id} id={d.id} text={d.text} label={`Draft notice to ${d.recipient}, to copy`} />
             ))}
           </div>
         </Section>
