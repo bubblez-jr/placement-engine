@@ -3,6 +3,7 @@ import type { JWTVerifyGetKey } from 'jose'
 import { ukDate } from '../src/engine/dates'
 import { assertCan } from '../src/engine/permissions'
 import type { CommandCtx } from '../src/store/commands'
+import type { AppData } from '../src/store/data'
 import { AuthError, bearer, remoteKeys, verifyAccessToken } from './auth'
 import { readConfig, type Env, type HostedConfig } from './config'
 import { asAnchor, asCaller, createDb, type Db } from './db'
@@ -11,6 +12,8 @@ import { routeFor, type RouteCtx } from './routes'
 import { supabaseStaffAdmin, type StaffAdmin } from './staff'
 import { councilRow, loadCouncil, memberRow, persistChange, staffUser, type HostedState } from './state'
 import { serverTravel, type ServerTravel } from './travel'
+import { resendSender, type EmailSender } from './email'
+import { runReminders, sendUrgentAfterCommit } from './reminders'
 
 // The hosted API as one function of a Request. api/v1.ts wires it to Vercel;
 // the tests and the local stack call it directly. Order of checks: is hosted
@@ -30,6 +33,10 @@ export interface Deps {
   now: () => Date
   log: (event: string, fields: Record<string, string | number | boolean>) => void
   newSearchId?: () => string
+  /** Email for reminders: Resend, or a stand-in in tests and local runs */
+  sender: EmailSender
+  /** How long a command may spend sending urgent reminders after it has committed */
+  urgentBudgetMs?: number
 }
 
 export const MAX_BODY_BYTES = 4_000_000
@@ -47,6 +54,7 @@ export function liveDeps(env: Env): Deps | { missing: string[] } {
     keys: remoteKeys(r.config.jwksUrl),
     travel: serverTravel(env),
     staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
+    sender: resendSender({ apiKey: r.config.resendApiKey, from: r.config.emailFrom, url: r.config.resendUrl }),
     now: () => new Date(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),
   }
@@ -105,6 +113,20 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
   if (!('config' in deps))
     return done(503, { ok: false, code: 'not_configured', message: 'Hosted mode is not set up on this deployment.' } satisfies ErrorBody, 'not_configured')
 
+  // The scheduled reminder run: Vercel cron, the same secret; as placement_reminder, which can only call its four functions.
+  if (op === 'reminders') {
+    const secret = deps.config.cronSecret
+    if (!secret || !sameText(req.headers.get('authorization') ?? '', `Bearer ${secret}`))
+      return done(401, { ok: false, code: 'invalid_token', message: 'Not allowed.' } satisfies ErrorBody, 'invalid_token')
+    try {
+      const counts = await runReminders(deps.db, { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log }, deps.now().toISOString())
+      return done(200, { ok: true, emailConfigured: deps.sender.configured, ...counts }, 'ok')
+    } catch (e) {
+      const { status, body } = toErrorBody(e)
+      return done(status, body, body.code)
+    }
+  }
+
   // The daily anchor: Vercel cron, authenticated by its own secret, not a member's token.
   if (op === 'anchor') {
     const secret = deps.config.cronSecret
@@ -125,6 +147,8 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
     return done(405, { ok: false, code: 'method_not_allowed', message: `Use ${route.method}.` } satisfies ErrorBody, 'method_not_allowed')
 
   let revisionSeen: number | null = null
+  let after: { councilId: string; name: string; data: HostedState['data']; now: string } | null = null
+  let claimsSeen: Record<string, unknown> | null = null
   let basis: number | null = null
   try {
     // Who is asking, before anything else is read.
@@ -135,6 +159,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       currentDate: deps.now(),
     })
     if (verified.aal !== 'aal2' && !deps.config.allowNoMfa) throw new AuthError('mfa_required', 'Finish signing in with your authenticator app code.')
+    claimsSeen = verified.claims
 
     const body = route.method === 'POST' ? await readBody(req) : {}
     basis = Number.isInteger(body.basis) ? (body.basis as number) : null
@@ -160,7 +185,12 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       if (op === 'session')
         return {
           status: 200,
-          payload: { ok: true, ...((await route.run({ tx, council, me } as RouteCtx, input)).result as object), idleMinutes: deps.config.idleMinutes },
+          payload: {
+            ok: true,
+            ...((await route.run({ tx, council, me } as RouteCtx, input)).result as object),
+            idleMinutes: deps.config.idleMinutes,
+            emailReminders: { configured: deps.sender.configured },
+          },
         }
       if (op === 'state') {
         const known = Number(url.searchParams.get('known') ?? '-1')
@@ -171,14 +201,37 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
 
       const now = deps.now().toISOString()
       const ctx: CommandCtx = { user, now, today: ukDate(now), liveData: !council.synthetic || undefined, hosted: true }
-      const data = await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) })
-      const rc: RouteCtx = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory }
+      const data = route.light ? ({} as AppData) : await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) })
+      const rc: RouteCtx = {
+        tx,
+        council,
+        me,
+        ctx,
+        data,
+        travel: deps.travel,
+        staffAdmin: deps.staffAdmin,
+        newSearchId: deps.newSearchId ?? searchIdFactory,
+        emailConfigured: deps.sender.configured,
+      }
       const result = await route.run(rc, input)
       if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } }
+      after = { councilId: council.id, name: council.name, data: result.data, now }
       await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange, supplierChange: route.supplierChange })
       const revision = council.revision + 1
       return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } }
     })
+    // After the commit: urgent reminders for this council. It cannot change or undo the officer's action, and it never throws.
+    const committed = after as { councilId: string; name: string; data: HostedState['data']; now: string } | null
+    if (committed)
+      await sendUrgentAfterCommit(
+        fn => asCaller(deps.db, { claims: claimsSeen!, write: true }, fn),
+        committed.councilId,
+        { name: committed.name },
+        committed.data,
+        committed.now,
+        { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log },
+        { budgetMs: deps.urgentBudgetMs },
+      )
     return done(out.status, out.payload, 'ok')
   } catch (e) {
     const { status, body } = toErrorBody(e)

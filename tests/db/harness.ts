@@ -7,6 +7,7 @@ import { ukDate } from '../../src/engine/dates'
 import type { Property, StaffRole } from '../../src/engine/types'
 import { estimateProvider } from '../../src/travel/estimate'
 import { fixedTravel } from '../../server/travel'
+import { standInSender, type EmailSender } from '../../server/email'
 import { addMember, createCouncil } from '../../server/admin'
 import type { HostedConfig } from '../../server/config'
 import { createDb } from '../../server/db'
@@ -98,10 +99,14 @@ export const testConfig = (over: Partial<HostedConfig> = {}): HostedConfig => ({
   allowNoMfa: false,
   cronSecret: 'test-cron-secret',
   idleMinutes: 30,
+  resendApiKey: null,
+  emailFrom: null,
+  appUrl: 'https://placement.example',
+  resendUrl: null,
   ...over,
 })
 
-export async function harness(opts: { poolSize?: number; config?: Partial<HostedConfig> } = {}): Promise<Harness> {
+export async function harness(opts: { poolSize?: number; config?: Partial<HostedConfig>; sender?: EmailSender } = {}): Promise<Harness> {
   const keys = await makeKeys()
   const owner = new pg.Pool({ connectionString: inject('dbOwnerUrl'), max: 4 })
   const superuser = new pg.Pool({ connectionString: inject('dbSuperUrl'), max: 2 })
@@ -120,6 +125,8 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
     staffAdmin,
     now: () => new Date(),
     log: () => undefined,
+    // No email key by default: urgent reminders after a command are logged as not sent, as on a site without email.
+    sender: opts.sender ?? standInSender({ configured: false }),
   }
   const token = (userId: string, claims: Record<string, unknown> = {}, o: Parameters<typeof signToken>[2] = {}) =>
     signToken(keys, { sub: userId, email: `${userId}@example.test`, ...claims }, o)
@@ -149,7 +156,7 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
     token,
     member,
     async call(op, tok, input = {}, o = {}) {
-      const method = o.method ?? (['session', 'state', 'verify', 'staff', 'travel'].includes(op) ? 'GET' : 'POST')
+      const method = o.method ?? (['session', 'state', 'verify', 'staff', 'travel', 'my-reminders'].includes(op) ? 'GET' : 'POST')
       const headers: Record<string, string> = { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(o.headers ?? {}) }
       const req = new Request(`http://local/api/v1?op=${encodeURIComponent(op)}${o.query ?? ''}`, {
         method,

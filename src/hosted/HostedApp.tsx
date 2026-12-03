@@ -318,6 +318,7 @@ interface Signed {
   email: string
   council: HostedState['council']
   idleMinutes: number
+  emailReminders: boolean
   state: HostedState
 }
 
@@ -343,11 +344,17 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
   const load = useCallback(async () => {
     setError(null)
     try {
-      const s = await api.call<{ user: StaffUser; email: string; council: HostedState['council']; idleMinutes: number }>('session', { method: 'GET' })
+      const s = await api.call<{
+        user: StaffUser
+        email: string
+        council: HostedState['council']
+        idleMinutes: number
+        emailReminders?: { configured: boolean }
+      }>('session', { method: 'GET' })
       const st = await api.call<{ state: HostedState }>('state', { method: 'GET' })
       userId.current = s.user.id
       setStartAt(takePage(window.sessionStorage, s.user.id))
-      setMe({ user: s.user, email: s.email, council: s.council, idleMinutes: s.idleMinutes, state: st.state })
+      setMe({ user: s.user, email: s.email, council: s.council, idleMinutes: s.idleMinutes, emailReminders: !!s.emailReminders?.configured, state: st.state })
     } catch (e) {
       if (e instanceof SignedOutError) signedOut(e)
       else setError((e as Error).message)
@@ -409,7 +416,7 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
   if (!me || !session) return <div className="p-8 text-muted">Loading your council’s data…</div>
   return (
     <SessionContext.Provider value={session}>
-      <HostedAppProvider api={api} user={me.user} initial={me.state} onSignedOut={signedOut}>
+      <HostedAppProvider api={api} user={me.user} initial={me.state} onSignedOut={signedOut} emailReminders={me.emailReminders}>
         <NavProvider initial={startAt} onChange={onRoute}>
           <Shell extras={{ staffScreen: () => <StaffAdmin /> }} />
         </NavProvider>

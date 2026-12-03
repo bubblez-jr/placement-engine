@@ -6,7 +6,7 @@ import { ukDate } from '../engine/dates'
 import { occupancyOf } from '../engine/occupancy'
 import type { Action } from '../engine/permissions'
 import type { StaffUser } from '../engine/types'
-import { AppContext, type AppApi } from '../store/app'
+import { AppContext, type AppApi, type MyReminders } from '../store/app'
 import { cmdImportHousehold, openCases } from '../store/commands'
 import type { ImportPreview } from '../engine/referenceImport'
 import { activeRulesetOf, type AppData, type ReviewLog } from '../store/data'
@@ -47,12 +47,15 @@ export function HostedAppProvider({
   user,
   initial,
   onSignedOut,
+  emailReminders,
   children,
 }: {
   api: ApiClient
   user: StaffUser
   initial: HostedState
   onSignedOut: (e: SignedOutError) => void
+  /** Whether the server can email reminders (a key and a sending address are set) */
+  emailReminders: boolean
   children: ReactNode
 }) {
   const [state, setState] = useState<HostedState>(initial)
@@ -210,11 +213,20 @@ export function HostedAppProvider({
         if (!server.result.ok) return server.result
         return verifyChain(stateRef.current.data.chain)
       },
+      emailReminders: { configured: emailReminders },
+      async myReminders() {
+        try {
+          return (await api.call<{ ok: true; result: MyReminders }>('my-reminders', { method: 'GET' })).result
+        } catch (e) {
+          if (e instanceof SignedOutError) onSignedOut(e)
+          throw e
+        }
+      },
       tamper: notHere,
       undoTamper: notHere,
       resetDemo: async () => notHere(),
     }
-  }, [data, derived, now, send, api, user, onSignedOut])
+  }, [data, derived, now, send, api, user, onSignedOut, emailReminders])
 
   const hosted = useMemo(() => ({ send: send as Send, api }), [send, api])
   return (

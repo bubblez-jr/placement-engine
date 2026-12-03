@@ -32,6 +32,7 @@ import {
 } from '../src/store/commands'
 import type { AppData, ReviewLog } from '../src/store/data'
 import { travelUsage, type ServerTravel } from './travel'
+import { remindersFor } from './reminders'
 import type { Tx } from './db'
 import { ApiError } from './errors'
 import { membersOf, staffUser, type CouncilRow, type MemberRow } from './state'
@@ -55,6 +56,8 @@ export interface RouteCtx {
   /** The council's state as loaded for this request */
   data: AppData
   travel: ServerTravel
+  /** Whether reminder emails can be sent (a key and a sending address are set) */
+  emailConfigured: boolean
   staffAdmin: StaffAdmin
   newSearchId: () => string
 }
@@ -73,6 +76,8 @@ export interface Route {
   write: boolean
   /** The route changes the membership table itself (and seals the change), so the staff list may differ afterwards */
   staffChange?: boolean
+  /** A small read that does not need the council's state loaded (rc.data is empty) */
+  light?: boolean
   /** The route changes the supplier list (and seals the change) */
   supplierChange?: boolean
   /** Searches the handler must load even if they are older than the recent ones */
@@ -146,9 +151,18 @@ export const ROUTES = {
     method: 'GET',
     permission: null,
     write: false,
+    light: true,
     run: async rc => ({
       result: { configured: rc.travel.configured, dailyCap: rc.travel.dailyCap, usedToday: await travelUsage(rc.tx, rc.council.id, rc.ctx.today) },
     }),
+  },
+  /** The reminders sent to (or tried for) the signed-in person, newest first; and whether email is switched on. */
+  'my-reminders': {
+    method: 'GET',
+    permission: null,
+    write: false,
+    light: true,
+    run: async rc => ({ result: { emailConfigured: rc.emailConfigured, reminders: await remindersFor(rc.tx, rc.council.id, rc.me.userId) } }),
   },
   /** The council's state, unless the browser already holds this revision. */
   state: { method: 'GET', permission: null, write: false, run: async () => ({}) },

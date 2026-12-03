@@ -21,11 +21,27 @@ export interface HostedConfig {
   cronSecret: string | null
   /** Minutes of inactivity before the browser signs someone out (also sent to the browser) */
   idleMinutes: number
+  /** Email reminders through Resend: both set, or reminders are logged as not sent */
+  resendApiKey: string | null
+  /** The sending address, on a domain verified with Resend: "Placement Engine <reminders@book-flo.com>" */
+  emailFrom: string | null
+  /** The app's public address, for the link in a reminder ("https://pilot.book-flo.com") */
+  appUrl: string
+  /** Local runs only: a stand-in for Resend on this machine. Never honoured on Vercel. */
+  resendUrl: string | null
 }
 
 export type ConfigResult = { ok: true; config: HostedConfig } | { ok: false; missing: string[] }
 
 export type Env = Record<string, string | undefined>
+
+/** The link in reminders: APP_URL if it is a plain https origin, else the Vercel production address, else a placeholder that says so. */
+function appUrlOf(env: Env): string {
+  const set = (env.APP_URL ?? '').trim().replace(/\/+$/, '')
+  if (/^https:\/\/[^/\s]+$/.test(set) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(set)) return set
+  const prod = (env.VERCEL_PROJECT_PRODUCTION_URL ?? '').trim()
+  return prod ? `https://${prod}` : 'https://placement.example (APP_URL is not set)'
+}
 
 export function readConfig(env: Env): ConfigResult {
   const missing: string[] = []
@@ -51,6 +67,10 @@ export function readConfig(env: Env): ConfigResult {
       allowNoMfa: !deployed && env.AUTH_ALLOW_NO_MFA === '1',
       cronSecret: (env.CRON_SECRET ?? '').trim() || null,
       idleMinutes: Number.isFinite(idle) && idle >= 5 && idle <= 240 ? Math.round(idle) : 30,
+      resendApiKey: (env.RESEND_API_KEY ?? '').trim() || null,
+      emailFrom: (env.REMINDER_EMAIL_FROM ?? '').trim() || null,
+      appUrl: appUrlOf(env),
+      resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? '').trim()) ? env.RESEND_API_URL!.trim() : null,
     },
   }
 }

@@ -242,6 +242,12 @@ async function verifyAccessToken(token, opts) {
 }
 
 // server/config.ts
+function appUrlOf(env) {
+  const set = (env.APP_URL ?? "").trim().replace(/\/+$/, "");
+  if (/^https:\/\/[^/\s]+$/.test(set) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(set)) return set;
+  const prod = (env.VERCEL_PROJECT_PRODUCTION_URL ?? "").trim();
+  return prod ? `https://${prod}` : "https://placement.example (APP_URL is not set)";
+}
 function readConfig(env) {
   const missing = [];
   const databaseUrl = (env.DATABASE_URL ?? "").trim();
@@ -265,7 +271,11 @@ function readConfig(env) {
       // Never honoured on a Vercel deployment, whatever the variable says.
       allowNoMfa: !deployed && env.AUTH_ALLOW_NO_MFA === "1",
       cronSecret: (env.CRON_SECRET ?? "").trim() || null,
-      idleMinutes: Number.isFinite(idle) && idle >= 5 && idle <= 240 ? Math.round(idle) : 30
+      idleMinutes: Number.isFinite(idle) && idle >= 5 && idle <= 240 ? Math.round(idle) : 30,
+      resendApiKey: (env.RESEND_API_KEY ?? "").trim() || null,
+      emailFrom: (env.REMINDER_EMAIL_FROM ?? "").trim() || null,
+      appUrl: appUrlOf(env),
+      resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? "").trim()) ? env.RESEND_API_URL.trim() : null
     }
   };
 }
@@ -1809,6 +1819,22 @@ function sharedStayLimitDate(p) {
 }
 
 // src/engine/tasks.ts
+var TASK_KIND_LABEL = {
+  s208: "Notice to another council",
+  s213aa: "School and health notification",
+  consent: "Consent follow-up",
+  bnb_review: "Move-on review",
+  bnb_manager: "Shared accommodation: manager",
+  bnb_urgent: "Shared accommodation: urgent",
+  bnb_limit: "Shared accommodation: limit",
+  certificate: "Certificate",
+  stay_end: "Stay ending",
+  availability_end: "Availability ending",
+  hold: "Hold ending",
+  approval: "Approval",
+  refusal_review: "Refusal review",
+  rejected_move: "Rejected exception"
+};
 var COMPLETE_MIN_CHARS = 10;
 var REFERENCE_MIN_CHARS = 3;
 var role = (r) => ({ kind: "role", role: r });
@@ -5436,6 +5462,308 @@ async function travelUsage(tx, councilId, day) {
   return r.rows[0]?.requests ?? 0;
 }
 
+// src/engine/reminders.ts
+var REMINDER_STEP_LABEL = { due_soon: "Due soon", overdue: "Overdue", escalated: "Escalated" };
+function planReminders(tasks, members) {
+  const out = [];
+  const holders = (role3) => members.filter((m) => m.role === role3);
+  for (const t2 of tasks) {
+    if (t2.status !== "open" || t2.closedWithPlacement) continue;
+    const level = t2.escalation === "overdue" || t2.escalation === "escalated" ? "overdue" : t2.escalation === "due_soon" || t2.urgent ? "due_soon" : null;
+    if (level) {
+      const owners = t2.owner.kind === "user" ? members.filter((m) => m.userId === t2.owner.userId).map((m) => ({ m, why: "This is your task." })) : holders(t2.owner.role).map((m) => ({ m, why: `This is in the ${ROLE_LABEL[t2.owner.role].toLowerCase()} queue, which you hold.` }));
+      for (const { m, why } of owners) out.push({ taskId: t2.id, recipient: m.userId, step: level, urgent: t2.urgent, why, task: t2 });
+    }
+    if (t2.escalation === "escalated" && t2.escalatedTo) {
+      const ownerIds = new Set(t2.owner.kind === "user" ? [t2.owner.userId] : holders(t2.owner.role).map((m) => m.userId));
+      for (const m of holders(t2.escalatedTo))
+        if (!ownerIds.has(m.userId))
+          out.push({
+            taskId: t2.id,
+            recipient: m.userId,
+            step: "escalated",
+            urgent: t2.urgent,
+            why: `It is overdue and has been escalated to you as ${ROLE_LABEL[t2.escalatedTo].toLowerCase()}.`,
+            task: t2
+          });
+    }
+  }
+  return out.sort((a, b) => a.recipient.localeCompare(b.recipient) || a.task.due.localeCompare(b.task.due) || a.taskId.localeCompare(b.taskId));
+}
+function sendableNow(planned, now, opts = {}) {
+  const working = inWorkingHours(now);
+  return planned.filter((p) => p.urgent || !opts.urgentOnly && working);
+}
+var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function reminderEmail(items, ctx) {
+  const overdue = items.filter((i) => i.step !== "due_soon").length;
+  const urgent = items.filter((i) => i.urgent).length;
+  const n = items.length;
+  const subject = `Placement Engine: ${n} task${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you${overdue ? `, ${overdue} overdue` : urgent ? `, ${urgent} urgent` : ""}`;
+  const link = `${ctx.appUrl.replace(/\/+$/, "")}/#tasks`;
+  const line = (i) => {
+    const t2 = i.task;
+    const what = TASK_KIND_LABEL[t2.kind];
+    const about = t2.caseRef ? `case ${t2.caseRef}` : "a property on the council\u2019s list";
+    const state = i.step === "due_soon" ? `due ${formatUkTimeOn(t2.due)}` : `was due ${formatUkTimeOn(t2.due)}`;
+    return { head: `${i.urgent ? "URGENT: " : ""}${what}, ${about}: ${state} (UK time).`, why: `${REMINDER_STEP_LABEL[i.step]}. ${i.why}` };
+  };
+  const lines = items.map(line);
+  const text = [
+    `You have ${n} task${n === 1 ? "" : "s"} in Placement Engine that need${n === 1 ? "s" : ""} attention:`,
+    "",
+    ...lines.flatMap((l) => [`- ${l.head}`, `  ${l.why}`]),
+    "",
+    `Open your tasks: ${link}`,
+    "",
+    `This email leaves out every household detail on purpose. Sign in to see them. Sent by Placement Engine for ${ctx.councilName}; you get it because tasks are assigned to you or your role.`
+  ].join("\n");
+  const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5">
+<p>You have ${n} task${n === 1 ? "" : "s"} in Placement Engine that need${n === 1 ? "s" : ""} attention:</p>
+<ul>${lines.map((l) => `<li><strong>${esc(l.head)}</strong><br>${esc(l.why)}</li>`).join("")}</ul>
+<p><a href="${esc(link)}">Open your tasks</a></p>
+<p style="color:#555;font-size:0.9em">This email leaves out every household detail on purpose. Sign in to see them. Sent by Placement Engine for ${esc(ctx.councilName)}; you get it because tasks are assigned to you or your role.</p>
+</body></html>`;
+  return { subject, text, html };
+}
+
+// server/email.ts
+var RESEND_URL = "https://api.resend.com/emails";
+var RETRYABLE = /* @__PURE__ */ new Set(["rejected_key", "rate_limited", "provider_error", "timeout", "network", "bad_response"]);
+var SEND_FAILURE_TEXT = {
+  not_configured: "not sent: email is not configured",
+  rejected_key: "not sent yet: the email service did not accept the key (will retry)",
+  rate_limited: "not sent yet: the email service asked us to slow down (will retry)",
+  address_refused: "not sent: the email service refused the address",
+  provider_error: "not sent yet: the email service had a problem (will retry)",
+  timeout: "not sent yet: the email service did not answer in time (will retry)",
+  network: "not sent yet: the email service could not be reached (will retry)",
+  bad_response: "not sent yet: the email service answered in an unexpected way (will retry)"
+};
+function resendRequest(from, msg) {
+  const body = { from, to: [msg.to], subject: msg.subject, text: msg.text, html: msg.html };
+  return { url: RESEND_URL, body, init: { method: "POST", headers: {}, body: JSON.stringify(body) } };
+}
+function resendSender(cfg) {
+  const key = (cfg.apiKey ?? "").trim();
+  const from = (cfg.from ?? "").trim();
+  const configured = !!key && !!from;
+  const f = cfg.fetch ?? ((...a) => globalThis.fetch(...a));
+  return {
+    configured,
+    async send(msg) {
+      if (!configured) return { ok: false, code: "not_configured" };
+      const req = resendRequest(from, msg);
+      if (cfg.url) req.url = cfg.url;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs ?? 8e3);
+      let res;
+      try {
+        res = await f(req.url, {
+          ...req.init,
+          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "Idempotency-Key": msg.idempotencyKey },
+          signal: ctrl.signal
+        });
+      } catch {
+        return { ok: false, code: ctrl.signal.aborted ? "timeout" : "network" };
+      } finally {
+        clearTimeout(timer);
+      }
+      if (res.status === 401 || res.status === 403) return { ok: false, code: "rejected_key", status: res.status };
+      if (res.status === 429) return { ok: false, code: "rate_limited", status: 429 };
+      if (res.status === 422 || res.status === 400) return { ok: false, code: "address_refused", status: res.status };
+      if (res.status < 200 || res.status >= 300) return { ok: false, code: "provider_error", status: res.status };
+      let json3 = null;
+      try {
+        json3 = await res.json();
+      } catch {
+        json3 = null;
+      }
+      const id = json3 && typeof json3 === "object" && typeof json3.id === "string" ? json3.id : null;
+      return id ? { ok: true, id: id.slice(0, 100) } : { ok: false, code: "bad_response", status: res.status };
+    }
+  };
+}
+
+// server/reminders.ts
+var zero = () => ({ councils: 0, planned: 0, claimed: 0, emails: 0, sent: 0, failed: 0, notSent: 0 });
+async function deliver(store, planned, members, council, rc, counts, deadline) {
+  const byPerson = /* @__PURE__ */ new Map();
+  for (const p of planned) {
+    if (Date.now() > deadline) break;
+    const id = await store.claim(p.taskId, p.recipient, p.step);
+    if (id === null) continue;
+    counts.claimed++;
+    byPerson.set(p.recipient, [...byPerson.get(p.recipient) ?? [], { item: p, id }]);
+  }
+  for (const [userId, items] of byPerson) {
+    const to = members.find((m) => m.userId === userId);
+    const ids = items.map((i) => i.id);
+    const record = async (outcome, detail, providerId) => {
+      for (const id of ids) await store.record(id, outcome, detail, providerId);
+    };
+    if (!to) {
+      await record("not_sent", "no_recipient", null);
+      counts.notSent += ids.length;
+      continue;
+    }
+    if (Date.now() > deadline) {
+      await record("failed", "timeout", null);
+      counts.failed += ids.length;
+      continue;
+    }
+    const email = reminderEmail(
+      items.map((i) => i.item),
+      { councilName: council.name, appUrl: rc.appUrl }
+    );
+    counts.emails++;
+    const r = await rc.sender.send({ to: to.email, ...email, idempotencyKey: `reminder-${ids.join("-")}` });
+    if (r.ok) {
+      await record("sent", null, r.id);
+      counts.sent += ids.length;
+    } else if (RETRYABLE.has(r.code)) {
+      await record("failed", r.code, null);
+      counts.failed += ids.length;
+    } else {
+      await record("not_sent", r.code, null);
+      counts.notSent += ids.length;
+    }
+  }
+}
+function tasksOf(data, now) {
+  return tasksFrom(data.chain, data.properties, activeRulesetOf(data), now);
+}
+async function asJob(db, sql, params) {
+  const client = await db.connect();
+  try {
+    await client.query("begin");
+    await client.query("set local role placement_reminder");
+    const r = await client.query(sql, params);
+    await client.query("commit");
+    return r.rows;
+  } catch (e) {
+    await client.query("rollback").catch(() => void 0);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+function dataOf(c) {
+  const rulesets = c.rulesets.map((t2) => JSON.parse(t2));
+  return {
+    schema: 2,
+    seededAt: c.createdAt,
+    rulesets,
+    activeVersion: c.activePolicyVersion ?? rulesets[rulesets.length - 1]?.version ?? "1.0",
+    properties: c.properties.map((t2) => JSON.parse(t2)),
+    propertiesVersion: c.propertiesVersion,
+    suppliers: [],
+    searches: [],
+    chain: c.chain.map((r) => ({ seq: r.seq, prevHash: r.prevHash, rowHash: r.rowHash, snapshot: JSON.parse(r.payload) })),
+    staff: c.members.map((m) => ({ id: m.userId, name: m.name, role: m.role, team: m.team }))
+  };
+}
+async function runReminders(db, rc, now, opts = {}) {
+  const counts = zero();
+  const deadline = Date.now() + (opts.budgetMs ?? 5e4);
+  const ids = (await asJob(db, "select placement.reminder_councils() as id", [])).map((r) => r.id);
+  for (const councilId of ids) {
+    if (Date.now() > deadline) break;
+    const [row] = await asJob(db, "select placement.reminder_council($1) as c", [councilId]);
+    const c = row?.c;
+    if (!c || c.rulesets.length === 0) continue;
+    counts.councils++;
+    const data = dataOf(c);
+    const members = c.members.map((m) => ({ userId: m.userId, name: m.name, role: m.role, email: m.email }));
+    const planned = sendableNow(planReminders(tasksOf(data, now), members), now);
+    counts.planned += planned.length;
+    const store = {
+      async claim(taskId, recipient, step) {
+        const [r] = await asJob(db, "select placement.job_claim_reminder($1, $2, $3, $4, $5) as id", [
+          councilId,
+          taskId,
+          recipient,
+          step,
+          rc.sender.configured
+        ]);
+        return r?.id == null ? null : Number(r.id);
+      },
+      async record(id, outcome, detail, providerId) {
+        await asJob(db, "select placement.job_record_reminder($1, $2, $3, $4, $5)", [councilId, id, outcome, detail, providerId]);
+      }
+    };
+    await deliver(store, planned, members, { name: c.name }, rc, counts, deadline);
+  }
+  rc.log("reminders", { ...counts });
+  return counts;
+}
+function callerStore(tx, councilId, emailOn) {
+  return {
+    async claim(taskId, recipient, step) {
+      const r = await tx.query("select placement.claim_reminder($1, $2, $3, $4, $5) as id", [
+        councilId,
+        taskId,
+        recipient,
+        step,
+        emailOn
+      ]);
+      return r.rows[0]?.id == null ? null : Number(r.rows[0].id);
+    },
+    async record(id, outcome, detail, providerId) {
+      await tx.query("select placement.record_reminder($1, $2, $3, $4, $5)", [councilId, id, outcome, detail, providerId]);
+    }
+  };
+}
+async function sendUrgentAfterCommit(withCaller, councilId, council, data, now, rc, opts = {}) {
+  const counts = zero();
+  try {
+    const members = await withCaller(async (tx) => {
+      const r = await tx.query(
+        "select user_id, name, role, email from placement.members where council_id = $1 and active",
+        [councilId]
+      );
+      return r.rows.map((m) => ({ userId: m.user_id, name: m.name, role: m.role, email: m.email }));
+    });
+    const planned = sendableNow(planReminders(tasksOf(data, now), members), now, { urgentOnly: true });
+    counts.planned = planned.length;
+    if (planned.length === 0) return counts;
+    const store = {
+      claim: (t2, r, s) => withCaller((tx) => callerStore(tx, councilId, rc.sender.configured).claim(t2, r, s)),
+      record: (i, o, d, p) => withCaller((tx) => callerStore(tx, councilId, rc.sender.configured).record(i, o, d, p))
+    };
+    await deliver(store, planned, members, council, rc, counts, Date.now() + (opts.budgetMs ?? 4e3));
+    rc.log("reminders-urgent", { ...counts });
+    return counts;
+  } catch {
+    rc.log("reminders-urgent", { outcome: "error" });
+    return null;
+  }
+}
+function reminderStatus(outcome, detail) {
+  if (outcome === "sent") return "emailed";
+  if (outcome === "pending") return "being sent";
+  if (detail && detail in SEND_FAILURE_TEXT) return SEND_FAILURE_TEXT[detail];
+  if (detail === "no_recipient") return "not sent: no longer on the staff list";
+  return outcome === "failed" ? "not sent yet (will retry)" : "not sent";
+}
+async function remindersFor(tx, councilId, userId, limit = 100) {
+  const r = await tx.query(
+    `select task_id, step, outcome, detail, at, sent_at, attempts from placement.reminder_log
+      where council_id = $1 and recipient = $2 order by at desc, id desc limit $3`,
+    [councilId, userId, limit]
+  );
+  return r.rows.map((x) => ({
+    taskId: x.task_id,
+    step: x.step,
+    outcome: x.outcome,
+    detail: x.detail,
+    status: reminderStatus(x.outcome, x.detail),
+    at: new Date(x.at).toISOString(),
+    sentAt: x.sent_at ? new Date(x.sent_at).toISOString() : null,
+    attempts: x.attempts
+  }));
+}
+
 // server/routes.ts
 function bad(message) {
   throw new ApiError(400, "bad_request", message);
@@ -5484,9 +5812,18 @@ var ROUTES = {
     method: "GET",
     permission: null,
     write: false,
+    light: true,
     run: async (rc) => ({
       result: { configured: rc.travel.configured, dailyCap: rc.travel.dailyCap, usedToday: await travelUsage(rc.tx, rc.council.id, rc.ctx.today) }
     })
+  },
+  /** The reminders sent to (or tried for) the signed-in person, newest first; and whether email is switched on. */
+  "my-reminders": {
+    method: "GET",
+    permission: null,
+    write: false,
+    light: true,
+    run: async (rc) => ({ result: { emailConfigured: rc.emailConfigured, reminders: await remindersFor(rc.tx, rc.council.id, rc.me.userId) } })
   },
   /** The council's state, unless the browser already holds this revision. */
   state: { method: "GET", permission: null, write: false, run: async () => ({}) },
@@ -5821,6 +6158,7 @@ function liveDeps2(env) {
     keys: remoteKeys(r.config.jwksUrl),
     travel: serverTravel(env),
     staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
+    sender: resendSender({ apiKey: r.config.resendApiKey, from: r.config.emailFrom, url: r.config.resendUrl }),
     now: () => /* @__PURE__ */ new Date(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields }))
   };
@@ -5866,6 +6204,18 @@ async function handleApi(req, deps) {
   };
   if (!("config" in deps))
     return done(503, { ok: false, code: "not_configured", message: "Hosted mode is not set up on this deployment." }, "not_configured");
+  if (op === "reminders") {
+    const secret = deps.config.cronSecret;
+    if (!secret || !sameText(req.headers.get("authorization") ?? "", `Bearer ${secret}`))
+      return done(401, { ok: false, code: "invalid_token", message: "Not allowed." }, "invalid_token");
+    try {
+      const counts = await runReminders(deps.db, { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log }, deps.now().toISOString());
+      return done(200, { ok: true, emailConfigured: deps.sender.configured, ...counts }, "ok");
+    } catch (e) {
+      const { status, body } = toErrorBody(e);
+      return done(status, body, body.code);
+    }
+  }
   if (op === "anchor") {
     const secret = deps.config.cronSecret;
     if (!secret || !sameText(req.headers.get("authorization") ?? "", `Bearer ${secret}`))
@@ -5883,6 +6233,8 @@ async function handleApi(req, deps) {
   if (req.method !== route.method)
     return done(405, { ok: false, code: "method_not_allowed", message: `Use ${route.method}.` }, "method_not_allowed");
   let revisionSeen = null;
+  let after = null;
+  let claimsSeen = null;
   let basis = null;
   try {
     const verified = await verifyAccessToken(bearer(req), {
@@ -5892,6 +6244,7 @@ async function handleApi(req, deps) {
       currentDate: deps.now()
     });
     if (verified.aal !== "aal2" && !deps.config.allowNoMfa) throw new AuthError("mfa_required", "Finish signing in with your authenticator app code.");
+    claimsSeen = verified.claims;
     const body = route.method === "POST" ? await readBody(req) : {};
     basis = Number.isInteger(body.basis) ? body.basis : null;
     const input = route.method === "POST" ? body.input && typeof body.input === "object" ? body.input : {} : {};
@@ -5913,7 +6266,12 @@ async function handleApi(req, deps) {
       if (op === "session")
         return {
           status: 200,
-          payload: { ok: true, ...(await route.run({ tx, council, me }, input)).result, idleMinutes: deps.config.idleMinutes }
+          payload: {
+            ok: true,
+            ...(await route.run({ tx, council, me }, input)).result,
+            idleMinutes: deps.config.idleMinutes,
+            emailReminders: { configured: deps.sender.configured }
+          }
         };
       if (op === "state") {
         const known = Number(url.searchParams.get("known") ?? "-1");
@@ -5923,14 +6281,36 @@ async function handleApi(req, deps) {
       }
       const now = deps.now().toISOString();
       const ctx = { user, now, today: ukDate(now), liveData: !council.synthetic || void 0, hosted: true };
-      const data = await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) });
-      const rc = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory };
+      const data = route.light ? {} : await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) });
+      const rc = {
+        tx,
+        council,
+        me,
+        ctx,
+        data,
+        travel: deps.travel,
+        staffAdmin: deps.staffAdmin,
+        newSearchId: deps.newSearchId ?? searchIdFactory,
+        emailConfigured: deps.sender.configured
+      };
       const result = await route.run(rc, input);
       if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } };
+      after = { councilId: council.id, name: council.name, data: result.data, now };
       await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange, supplierChange: route.supplierChange });
       const revision = council.revision + 1;
       return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } };
     });
+    const committed = after;
+    if (committed)
+      await sendUrgentAfterCommit(
+        (fn) => asCaller(deps.db, { claims: claimsSeen, write: true }, fn),
+        committed.councilId,
+        { name: committed.name },
+        committed.data,
+        committed.now,
+        { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log },
+        { budgetMs: deps.urgentBudgetMs }
+      );
     return done(out.status, out.payload, "ok");
   } catch (e) {
     const { status, body } = toErrorBody(e);

@@ -48,6 +48,21 @@ import { load, remove, save } from './storage'
 
 export type { AppData, HashedRuleset, ReviewLog } from './data'
 
+/** A reminder as its recipient sees it on the Tasks screen (hosted mode). */
+export interface MyReminder {
+  taskId: string
+  step: 'due_soon' | 'overdue' | 'escalated'
+  outcome: 'pending' | 'sent' | 'failed' | 'not_sent'
+  status: string
+  at: string
+  sentAt: string | null
+  attempts: number
+}
+export interface MyReminders {
+  emailConfigured: boolean
+  reminders: MyReminder[]
+}
+
 /** What a linked search points at: decision record numbers. */
 export interface SearchLinks {
   transferFrom?: number
@@ -103,6 +118,10 @@ export interface AppApi {
    */
   previewPropertyImport?: (input: { text: string; mode: 'add' | 'replace' }) => Promise<ImportPreview>
   previewSupplierImport?: (input: { text: string }) => Promise<ImportPreview>
+  /** Hosted mode only: whether task owners are emailed. Absent in the demo, where reminders are in the app only. */
+  emailReminders?: { configured: boolean }
+  /** Hosted mode only: the reminders sent to (or tried for) the signed-in person */
+  myReminders?: () => Promise<MyReminders>
   importSuppliers?: (input: { text: string; previewSha256: string }) => Promise<ImportPreview>
   confirmAvailability: (propertyId: string) => Promise<void>
   verify: () => Promise<ChainCheck>

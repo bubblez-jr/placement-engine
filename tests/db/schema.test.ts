@@ -21,7 +21,7 @@ const EXPECTED: Record<string, { select: boolean; insert: boolean; update: boole
   chain_heads: { select: true, insert: false, update: false, delete: false },
   chain_records: { select: true, insert: true, update: false, delete: false },
   chain_anchors: { select: true, insert: false, update: false, delete: false },
-  reminder_log: { select: true, insert: true, update: false, delete: false },
+  reminder_log: { select: true, insert: true, update: true, delete: false },
   travel_usage: { select: true, insert: true, update: true, delete: false },
 }
 
@@ -39,7 +39,7 @@ beforeAll(async () => {
     const s = await search(h, c.by.ta_officer, household())
     await decided(h, c.by.ta_officer, s.search, s.search.recommendedId)
     await h.owner.query(
-      `insert into placement.reminder_log (council_id, task_id, recipient, step, outcome) values ($1, 'task-1', $2, 'due_soon', 'not sent: test')`,
+      `insert into placement.reminder_log (council_id, task_id, recipient, step, outcome) values ($1, 'task-1', $2, 'due_soon', 'not_sent')`,
       [c.id, c.by.ta_officer.userId],
     )
     await h.owner.query(`insert into placement.travel_usage (council_id, day, requests) values ($1, current_date, 3)`, [c.id])
@@ -199,7 +199,7 @@ describe('row-level security', () => {
     ])
     await tryInsert(
       'reminder_log',
-      `insert into placement.reminder_log (council_id, task_id, recipient, step, outcome) values ($1, 't', gen_random_uuid(), 's', 'o')`,
+      `insert into placement.reminder_log (council_id, task_id, recipient, step, outcome) values ($1, 't', gen_random_uuid(), 'due_soon', 'pending')`,
       [B.id],
     )
     await tryInsert('travel_usage', `insert into placement.travel_usage (council_id, day, requests) values ($1, current_date + 1, 1)`, [B.id])
@@ -209,6 +209,8 @@ describe('row-level security', () => {
       ['councils', `update placement.councils set revision = revision + 1 where id = $1 returning id`],
       ['members', `update placement.members set role = 'admin' where council_id = $1 returning user_id`],
       ['travel_usage', `update placement.travel_usage set requests = 0 where council_id = $1 returning day`],
+      ['reminder_log', `update placement.reminder_log set outcome = 'sent' where council_id = $1 returning id`],
+      ['reminder_log', `select placement.record_reminder($1, id, 'sent', null, null) from placement.reminder_log where council_id = $1`],
     ] as const)
       expect(await asRole('placement_app', claimsOf(A.by.admin.userId), sql, [B.id]), t).toEqual([])
   })
@@ -295,5 +297,50 @@ describe('roles and privileges', () => {
     expect(n[0].n).toBeGreaterThanOrEqual(2)
     await expect(asRole('placement_anchor', null, `select * from placement.chain_heads`)).rejects.toThrow(/permission denied/)
     await expect(asRole('placement_app', claimsOf(A.by.admin.userId), `select placement.anchor_heads()`)).rejects.toThrow(/permission denied/)
+  })
+
+  it('the reminder role can call its four functions and nothing else; it can log only for an active member of that council', async () => {
+    const job = (sql: string, p: unknown[] = []) => asRole<Record<string, unknown>>('placement_reminder', null, sql, p)
+    expect((await job(`select placement.reminder_councils() as id`)).map(r => r.id)).toEqual(expect.arrayContaining([A.id, B.id]))
+    const dump = (await job(`select placement.reminder_council($1) as c`, [A.id]))[0].c as { members: { email: string }[]; chain: unknown[] }
+    expect(dump.members.length).toBeGreaterThan(0)
+    expect(Object.keys(dump).sort()).toEqual([
+      'activePolicyVersion',
+      'chain',
+      'createdAt',
+      'id',
+      'members',
+      'name',
+      'properties',
+      'propertiesVersion',
+      'rulesets',
+      'synthetic',
+    ])
+    for (const t of tables) await expect(job(`select * from placement.${t} limit 1`), t).rejects.toThrow(/permission denied/)
+    await expect(
+      job(`insert into placement.reminder_log (council_id, task_id, recipient, step, outcome) values ($1, 'x', $2, 'due_soon', 'sent')`, [
+        A.id,
+        A.by.ta_officer.userId,
+      ]),
+    ).rejects.toThrow(/permission denied/)
+    await expect(job(`select placement.claim_reminder($1, 'x', $2, 'due_soon', true)`, [A.id, A.by.ta_officer.userId])).rejects.toThrow(/permission denied/)
+    await expect(job(`select placement.anchor_heads()`)).rejects.toThrow(/permission denied/)
+    await expect(job(`select placement.lock_council()`)).rejects.toThrow(/permission denied/)
+    // A member of B is not a recipient for A; an unknown id is nobody.
+    expect((await job(`select placement.job_claim_reminder($1, 'schema-test', $2, 'due_soon', true) as id`, [A.id, B.by.ta_officer.userId]))[0].id).toBeNull()
+    expect((await job(`select placement.job_claim_reminder($1, 'schema-test', gen_random_uuid(), 'due_soon', true) as id`, [A.id]))[0].id).toBeNull()
+    const id = (await job(`select placement.job_claim_reminder($1, 'schema-test', $2, 'due_soon', true) as id`, [A.id, A.by.ta_officer.userId]))[0].id
+    expect(id).not.toBeNull()
+    // The application role cannot call the job's functions, and its own claim is limited to its own council.
+    await expect(asRole('placement_app', claimsOf(A.by.admin.userId), `select placement.reminder_council($1)`, [B.id])).rejects.toThrow(/permission denied/)
+    await expect(
+      asRole('placement_app', claimsOf(A.by.admin.userId), `select placement.job_claim_reminder($1, 'x', $2, 'due_soon', true)`, [
+        B.id,
+        B.by.ta_officer.userId,
+      ]),
+    ).rejects.toThrow(/permission denied/)
+    await expect(
+      asRole('placement_app', claimsOf(A.by.admin.userId), `select placement.claim_reminder($1, 'x', $2, 'due_soon', true)`, [B.id, B.by.ta_officer.userId]),
+    ).rejects.toThrow(/row-level security/)
   })
 })

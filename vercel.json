@@ -46,6 +46,10 @@
     {
       "path": "/api/v1?op=anchor",
       "schedule": "17 2 * * *"
+    },
+    {
+      "path": "/api/v1?op=reminders",
+      "schedule": "7 9 * * *"
     }
   ]
 }

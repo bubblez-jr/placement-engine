@@ -1164,13 +1164,18 @@ export function TaskList({ tasks, showCase = true, empty: emptyText }: { tasks: 
 }
 
 /** The plain statement every task screen carries: there is no email yet. */
+/** How reminders reach people, in the mode this is: the demo (in the app only), or the hosted service with or without email. */
 export function InAppOnly() {
+  const { emailReminders } = useApp()
   return (
-    <p className="flex items-start gap-2 text-sm text-muted">
-      <Icon name="alert" size={15} className="mt-[3px] shrink-0" />
+    <p className="flex items-start gap-2 text-sm text-muted" id="reminders-mode">
+      <Icon name={emailReminders?.configured ? 'check' : 'alert'} size={15} className="mt-[3px] shrink-0" />
       <span>
-        Reminders are in this app only: the counts in the menu, and tasks turning “due soon”, “overdue” and “escalated”. Nobody is emailed yet; that needs the
-        hosted service.
+        {!emailReminders
+          ? 'Reminders are in this app only: the counts in the menu, and tasks turning “due soon”, “overdue” and “escalated”. Nobody is emailed yet; that needs the hosted service.'
+          : emailReminders.configured
+            ? 'Task owners are also emailed: once when a task is due soon, once when it is overdue, and the next manager up once it is escalated. Urgent tasks are emailed straight away, at any hour; the rest only in working hours. Emails give the kind of task, the case reference and when it is due, never household details.'
+            : 'Email reminders are not switched on for this service yet, so nobody is emailed: reminders are in this app only, in the menu counts and the task list. Your administrator can switch them on.'}
       </span>
     </p>
   )
