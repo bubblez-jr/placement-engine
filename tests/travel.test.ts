@@ -10,7 +10,7 @@ import {
   MAX_SEARCHES_PER_REQUEST,
   type TtRequest,
 } from '../api/_lib/traveltime'
-import { handleTravelMatrix, handleTravelStatus, type Deps } from '../api/_lib/handlers'
+import { handleTravelMatrix, handleTravelStatus, memoryLimiter, type Deps } from '../api/_lib/handlers'
 import { easterSunday, journeyPlanningDate, journeyProvenance, journeySourceOf } from '../src/engine/journeys'
 import { createTravelTimeProvider } from '../src/travel/traveltime'
 import { estimateProvider } from '../src/travel/estimate'
@@ -219,6 +219,36 @@ describe('the travel-matrix function', () => {
     const body = await res.json()
     expect(body).toEqual({ ok: true, source: 'traveltime', partial: false, cells: [[{ minutes: 21, km: 4.3 }, { noRoute: true }]] })
     expect(JSON.stringify(body)).not.toContain('key-secret')
+  })
+  it('limits requests from one place, and per instance; says so in the code the browser reads (C.2)', async () => {
+    let t = NOW_MS
+    const d = deps({ limiter: memoryLimiter({ perClientPerMinute: 3, perInstancePerHour: 5 }), now: () => t })
+    const from = (ip: string) => post(req2x1, { 'x-forwarded-for': `${ip}, 10.0.0.1` })
+    for (let i = 0; i < 3; i++) expect((await handleTravelMatrix(from('203.0.113.9'), d)).status).toBe(200)
+    const busy = await handleTravelMatrix(from('203.0.113.9'), d)
+    expect(busy.status).toBe(429)
+    expect(busy.headers.get('retry-after')).toBe('60')
+    expect(await busy.json()).toMatchObject({ ok: false, code: 'busy' })
+    expect((await handleTravelMatrix(from('198.51.100.7'), d)).status).toBe(200)
+    expect((await handleTravelMatrix(from('198.51.100.8'), d)).status).toBe(200)
+    // Five in the hour for this instance: a sixth address is refused too.
+    expect((await handleTravelMatrix(from('198.51.100.9'), d)).status).toBe(429)
+    t += 3_600_001
+    expect((await handleTravelMatrix(from('203.0.113.9'), d)).status).toBe(200)
+    expect(d.logs.join(' ')).not.toMatch(/203\.0\.113|198\.51/)
+  })
+  it('is closed on a hosted deployment: journey times there run behind sign-in (C.2)', async () => {
+    const d = deps({ env: { ...env, DATABASE_URL: 'postgres://x' } })
+    const res = await handleTravelMatrix(post(req2x1), d)
+    expect(res.status).toBe(404)
+    let called = false
+    await handleTravelMatrix(
+      post(req2x1),
+      deps({ env: { ...env, DATABASE_URL: 'postgres://x' }, fetch: (async () => ((called = true), response(200, goodAnswer))) as typeof fetch }),
+    )
+    expect(called).toBe(false)
+    const st = await handleTravelStatus(new Request('https://placement.example/api/travel-status?check=1'), d)
+    expect(await st.json()).toMatchObject({ configured: false })
   })
   it('logs outcome codes and counts only, never coordinates or times', async () => {
     const d = deps()

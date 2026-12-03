@@ -31,7 +31,7 @@ import {
   type ExportRequest,
 } from '../src/store/commands'
 import type { AppData, ReviewLog } from '../src/store/data'
-import type { TravelProvider } from '../src/travel/provider'
+import { travelUsage, type ServerTravel } from './travel'
 import type { Tx } from './db'
 import { ApiError } from './errors'
 import { membersOf, staffUser, type CouncilRow, type MemberRow } from './state'
@@ -54,7 +54,7 @@ export interface RouteCtx {
   ctx: CommandCtx
   /** The council's state as loaded for this request */
   data: AppData
-  travel: TravelProvider
+  travel: ServerTravel
   staffAdmin: StaffAdmin
   newSearchId: () => string
 }
@@ -141,6 +141,15 @@ export const ROUTES = {
       },
     }),
   },
+  /** Whether real journey times are switched on, and this council's use of them today (no locations, nothing personal). */
+  travel: {
+    method: 'GET',
+    permission: null,
+    write: false,
+    run: async rc => ({
+      result: { configured: rc.travel.configured, dailyCap: rc.travel.dailyCap, usedToday: await travelUsage(rc.tx, rc.council.id, rc.ctx.today) },
+    }),
+  },
   /** The council's state, unless the browser already holds this revision. */
   state: { method: 'GET', permission: null, write: false, run: async () => ({}) },
   search: {
@@ -150,7 +159,7 @@ export const ROUTES = {
     run: async (rc, input) => {
       const r = await cmdSearch(rc.data, rc.ctx, household(input.household, rc.ctx), {
         id: rc.newSearchId(),
-        travel: rc.travel,
+        travel: rc.travel.forCouncil(rc.tx, rc.council.id, rc.ctx.today),
         transferFrom: optInt(input.transferFrom, 'transferFrom'),
         follows: optInt(input.follows, 'follows'),
       })

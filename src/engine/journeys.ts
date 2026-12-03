@@ -69,6 +69,8 @@ export const TRAVEL_FAILURE_TEXT: Record<TravelFailureCode, string> = {
   vendor_error: 'TravelTime reported an error',
   bad_response: 'TravelTime’s answer was not in the form expected',
   partial: 'TravelTime did not return a time for every journey',
+  daily_cap: 'Your council’s daily allowance of real journey times is used up until midnight',
+  busy: 'Too many journey requests were made from here in a short time',
 }
 
 /** Whether a reason is a fault (shown as a warning) or just how the site is set up (shown as information). */

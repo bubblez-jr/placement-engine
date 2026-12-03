@@ -83,6 +83,7 @@ const ownCouncilOnly = (r: ApiReply) => expect(r.status, r.text).toBe(200)
 const ATTACKS: Record<RouteName, Attack[]> = {
   session: [{ as: 'admin', input: () => ({}), expect: ownCouncilOnly }],
   state: [{ as: 'auditor', input: () => ({}), expect: ownCouncilOnly }],
+  travel: [{ as: 'ta_officer', input: () => ({}), expect: ownCouncilOnly }],
   search: [
     { as: 'ta_officer', input: () => ({ household: household({ caseRef: `B-CASE-${B.marker}` }), transferFrom: bOnly.seq + 50 }), expect: refused },
     { as: 'ta_officer', input: () => ({ household: household(), follows: bOnly.lastSeq }), expect: refused },

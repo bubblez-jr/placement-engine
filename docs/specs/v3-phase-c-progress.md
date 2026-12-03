@@ -12,10 +12,10 @@ Order: part 2 (legal-review faults, one commit each), then C.3, C.2, C.1, then w
 - Fault 5 (consent wording): consent.tsx, Decide, tasks, decision.ts; pack 8.1/8.2/8.3.
 - Fault 6 (small ones): search.ts note, gates sharedKind, HOW-IT-DECIDES bases + test, audit/labels.ts (data and sign-in labels; hosted ctx.hosted -> 'SYNTHETIC TRIAL DATA' notes). Pack 2.4/4.2/15.2/15.3.
 - C.3 council data: engine/referenceImport.ts (previews, fingerprint, FactsChangedError, rulesetChanges); commands cmdPreview/ApplyPropertyImport, cmdPreview/ApplySupplierImport, policy sealing when ctx.hosted; event reference_data_changed; routes import-preview, import-properties (needs previewSha256), supplier-preview, import-suppliers; migration 20261203000100 (supplier grants); server/load.ts + scripts/load-council-data.mjs (npm run council:load); UI ui/importPreview.tsx, ui/suppliers.tsx (hosted only); docs/COUNCIL-DATA.md. Tests: tests/council-data.test.ts, tests/db/council-data.test.ts, separation attacks, concurrency import race now preview-then-apply, schema test phase-B upgrade.
+- C.2 journey times: server/travel.ts (serverTravel, forCouncil, reserveTravel atomic + savepoint, fails closed -> status_unavailable; cap env TRAVELTIME_DAILY_CAP_PER_COUNCIL default 500; route `travel` GET); codes daily_cap, busy; public function memoryLimiter (20/min/client, 600/h/instance) and closed (404) when DATABASE_URL set. Tests tests/db/travel.test.ts, tests/travel.test.ts.
 
 ## Next
 
-7. C.2 journey times (server/travel.ts cap + travel_usage; demo function rate limit).
 8. C.1 reminders (design in ARCHITECTURE first).
 9. Walkthroughs (demo: notices, consent, six-week, safeguarding, ended placement; hosted: reminders, tasks wording, import preview seen by another officer).
 10. Docs (ARCHITECTURE, HOW-IT-DECIDES, HOSTED-SETUP, PILOT-READINESS, README, spec), final checks, delete this file.

@@ -3010,7 +3010,9 @@ var TRAVEL_FAILURE_TEXT = {
   rejected: "TravelTime rejected the request",
   vendor_error: "TravelTime reported an error",
   bad_response: "TravelTime\u2019s answer was not in the form expected",
-  partial: "TravelTime did not return a time for every journey"
+  partial: "TravelTime did not return a time for every journey",
+  daily_cap: "Your council\u2019s daily allowance of real journey times is used up until midnight",
+  busy: "Too many journey requests were made from here in a short time"
 };
 function isTravelFault(code) {
   return code !== "not_configured";
@@ -4814,6 +4816,626 @@ async function cmdExport(d, ctx, req) {
   return { ...sealed2, content, fileName: exportFileName(req.format, rec, ctx.now) };
 }
 
+// api/_lib/contract.ts
+var MAX_ORIGINS = 60;
+var MAX_DESTINATIONS = 12;
+var CEILING_MINUTES = 240;
+var MAX_BODY_BYTES = 32e3;
+var UK_BOUNDS = { minLat: 49.8, maxLat: 60.9, minLng: -8.7, maxLng: 1.8 };
+var isNum2 = (x) => typeof x === "number" && Number.isFinite(x);
+function inUk(p) {
+  return p.lat >= UK_BOUNDS.minLat && p.lat <= UK_BOUNDS.maxLat && p.lng >= UK_BOUNDS.minLng && p.lng <= UK_BOUNDS.maxLng;
+}
+function point(x, where, extra = []) {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return { ok: false, message: `${where} must be an object` };
+  const o = x;
+  const unknown = Object.keys(o).filter((k) => !["lat", "lng", ...extra].includes(k));
+  if (unknown.length) return { ok: false, message: `${where} has fields that are not accepted: ${unknown.join(", ")}` };
+  if (!isNum2(o.lat) || o.lat < -90 || o.lat > 90) return { ok: false, message: `${where}.lat must be a number from -90 to 90` };
+  if (!isNum2(o.lng) || o.lng < -180 || o.lng > 180) return { ok: false, message: `${where}.lng must be a number from -180 to 180` };
+  if (!inUk({ lat: o.lat, lng: o.lng })) return { ok: false, message: `${where} is outside the UK` };
+  return { ok: true, value: { lat: o.lat, lng: o.lng } };
+}
+var ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+function validateMatrixRequest(x, nowMs) {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return { ok: false, message: "The request must be a JSON object" };
+  const o = x;
+  const unknown = Object.keys(o).filter((k) => k !== "origins" && k !== "destinations");
+  if (unknown.length) return { ok: false, message: `Fields not accepted: ${unknown.join(", ")}` };
+  if (!Array.isArray(o.origins) || o.origins.length === 0 || o.origins.length > MAX_ORIGINS)
+    return { ok: false, message: `origins must be a list of 1 to ${MAX_ORIGINS} points` };
+  if (!Array.isArray(o.destinations) || o.destinations.length === 0 || o.destinations.length > MAX_DESTINATIONS)
+    return { ok: false, message: `destinations must be a list of 1 to ${MAX_DESTINATIONS} points` };
+  const origins = [];
+  for (let i = 0; i < o.origins.length; i++) {
+    const p = point(o.origins[i], `origins[${i}]`);
+    if (!p.ok) return p;
+    origins.push(p.value);
+  }
+  const destinations = [];
+  for (let i = 0; i < o.destinations.length; i++) {
+    const p = point(o.destinations[i], `destinations[${i}]`, ["arriveAt"]);
+    if (!p.ok) return p;
+    const at = o.destinations[i].arriveAt;
+    if (typeof at !== "string" || !ISO_INSTANT.test(at) || Number.isNaN(Date.parse(at)))
+      return { ok: false, message: `destinations[${i}].arriveAt must be an ISO 8601 date and time` };
+    const ms = Date.parse(at);
+    if (ms < nowMs - 864e5 || ms > nowMs + 548 * 864e5)
+      return { ok: false, message: `destinations[${i}].arriveAt must be between yesterday and 18 months from now` };
+    destinations.push({ ...p.value, arriveAt: at });
+  }
+  return { ok: true, value: { origins, destinations } };
+}
+function parseMatrixResponse(x, req) {
+  const bad2 = (message) => ({ ok: false, code: "bad_response", message });
+  if (!x || typeof x !== "object") return bad2("The journey service did not return JSON");
+  const o = x;
+  if (o.ok === false) {
+    const codes = [
+      "not_configured",
+      "status_unavailable",
+      "invalid_request",
+      "bad_key",
+      "rate_limited",
+      "timeout",
+      "network",
+      "rejected",
+      "vendor_error",
+      "bad_response",
+      "partial",
+      "daily_cap",
+      "busy"
+    ];
+    const code = codes.includes(o.code) ? o.code : "bad_response";
+    return { ok: false, code, message: typeof o.message === "string" ? o.message.slice(0, 300) : "" };
+  }
+  if (o.ok !== true || o.source !== "traveltime" || typeof o.partial !== "boolean") return bad2("The journey service answered in an unknown form");
+  if (!Array.isArray(o.cells) || o.cells.length !== req.destinations.length) return bad2("The journey service answered for the wrong number of places");
+  const cells = [];
+  for (const row of o.cells) {
+    if (!Array.isArray(row) || row.length !== req.origins.length) return bad2("The journey service answered for the wrong number of properties");
+    const out = [];
+    for (const c of row) {
+      if (c === null) out.push(null);
+      else if (c && typeof c === "object" && c.noRoute === true) out.push({ noRoute: true });
+      else if (c && typeof c === "object") {
+        const m = c.minutes;
+        const km = c.km;
+        if (!isNum2(m) || !Number.isInteger(m) || m < 0 || m > CEILING_MINUTES) return bad2("A journey time was out of range");
+        if (km !== null && (!isNum2(km) || km < 0 || km > 1500)) return bad2("A distance was out of range");
+        out.push({ minutes: m, km });
+      } else return bad2("A journey answer was not understood");
+    }
+    cells.push(out);
+  }
+  return { ok: true, source: "traveltime", cells, partial: o.partial };
+}
+
+// api/_lib/traveltime.ts
+var TRAVELTIME_URL = "https://api.traveltimeapp.com/v4/time-filter";
+var MAX_SEARCHES_PER_REQUEST = 10;
+var TRAVEL_TIME_CEILING_S = CEILING_MINUTES * 60;
+var oid = (i) => `o${i}`;
+var did = (i) => `d${i}`;
+function buildRequests(m) {
+  const out = [];
+  const originLocations = m.origins.map((p, i) => ({ id: oid(i), coords: { lat: p.lat, lng: p.lng } }));
+  for (let start = 0; start < m.destinations.length; start += MAX_SEARCHES_PER_REQUEST) {
+    const idx = m.destinations.map((_, i) => i).slice(start, start + MAX_SEARCHES_PER_REQUEST);
+    out.push({
+      destinationIndexes: idx,
+      request: {
+        locations: [...originLocations, ...idx.map((i) => ({ id: did(i), coords: { lat: m.destinations[i].lat, lng: m.destinations[i].lng } }))],
+        arrival_searches: idx.map((i) => ({
+          id: did(i),
+          arrival_location_id: did(i),
+          departure_location_ids: m.origins.map((_, j) => oid(j)),
+          transportation: { type: "public_transport" },
+          arrival_time: new Date(m.destinations[i].arriveAt).toISOString(),
+          travel_time: TRAVEL_TIME_CEILING_S,
+          properties: ["travel_time", "distance"]
+        }))
+      }
+    });
+  }
+  return out;
+}
+var isNum3 = (x) => typeof x === "number" && Number.isFinite(x);
+function parseResponse(json3, sent, originCount) {
+  const bad2 = (message) => ({ ok: false, code: "bad_response", message });
+  if (!json3 || typeof json3 !== "object" || !Array.isArray(json3.results)) return bad2("No results list in the answer");
+  const results = json3.results;
+  const searchIds = new Set(sent.request.arrival_searches.map((s) => s.id));
+  const rows = /* @__PURE__ */ new Map();
+  let partial = false;
+  const seen = /* @__PURE__ */ new Set();
+  for (const r of results) {
+    if (!r || typeof r !== "object" || typeof r.search_id !== "string" || !searchIds.has(r.search_id)) return bad2("An answer for a search that was not asked");
+    if (seen.has(r.search_id)) return bad2("Two answers for one search");
+    seen.add(r.search_id);
+    if (!Array.isArray(r.locations) || !Array.isArray(r.unreachable)) return bad2("An answer without locations and unreachable lists");
+    const row = new Array(originCount).fill(null);
+    const filled = /* @__PURE__ */ new Set();
+    for (const loc of r.locations) {
+      const i = typeof loc?.id === "string" && /^o\d+$/.test(loc.id) ? Number(loc.id.slice(1)) : -1;
+      if (i < 0 || i >= originCount) return bad2("An answer for a place that was not asked");
+      if (filled.has(i)) return bad2("Two answers for one journey");
+      const props = Array.isArray(loc.properties) ? loc.properties[0] : void 0;
+      const t2 = props?.travel_time;
+      if (!isNum3(t2) || !Number.isInteger(t2) || t2 < 0 || t2 > TRAVEL_TIME_CEILING_S) return bad2("A journey time is missing or out of range");
+      const d = props?.distance;
+      if (d !== void 0 && (!isNum3(d) || d < 0)) return bad2("A distance is not a number");
+      row[i] = { minutes: Math.round(t2 / 60), km: d === void 0 ? null : Math.round(d / 100) / 10 };
+      filled.add(i);
+    }
+    for (const id of r.unreachable) {
+      const i = typeof id === "string" && /^o\d+$/.test(id) ? Number(id.slice(1)) : -1;
+      if (i < 0 || i >= originCount) return bad2("An unreachable place that was not asked");
+      if (filled.has(i)) return bad2("A journey both reachable and unreachable");
+      row[i] = { noRoute: true };
+      filled.add(i);
+    }
+    if (filled.size < originCount) partial = true;
+    rows.set(Number(r.search_id.slice(1)), row);
+  }
+  for (const i of sent.destinationIndexes) {
+    if (!rows.has(i)) {
+      rows.set(i, new Array(originCount).fill(null));
+      partial = true;
+    }
+  }
+  return { ok: true, rows, partial };
+}
+function classifyStatus(status) {
+  if (status === 401 || status === 403) return "bad_key";
+  if (status === 429) return "rate_limited";
+  if (status >= 400 && status < 500) return "rejected";
+  return "vendor_error";
+}
+var MESSAGES = {
+  not_configured: "TravelTime is not configured on this server",
+  status_unavailable: "The journey service could not be checked",
+  invalid_request: "The request was not valid",
+  bad_key: "TravelTime did not accept the key",
+  rate_limited: "TravelTime\u2019s request limit was reached",
+  timeout: "TravelTime did not answer in time",
+  network: "TravelTime could not be reached",
+  rejected: "TravelTime rejected the request",
+  vendor_error: "TravelTime reported an error",
+  bad_response: "TravelTime\u2019s answer was not in the expected form",
+  partial: "TravelTime did not answer for every journey",
+  daily_cap: "This council\u2019s daily allowance of TravelTime requests is used up",
+  busy: "Too many journey requests from one place in a short time"
+};
+function failureMessage(code) {
+  return MESSAGES[code];
+}
+async function callTimeFilter(request, creds, fetchImpl, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(TRAVELTIME_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Application-Id": creds.appId,
+        "X-Api-Key": creds.apiKey
+      },
+      body: JSON.stringify(request),
+      signal: ctrl.signal
+    });
+  } catch {
+    return { ok: false, code: ctrl.signal.aborted ? "timeout" : "network" };
+  } finally {
+    clearTimeout(timer);
+  }
+  let json3 = null;
+  try {
+    json3 = await res.json();
+  } catch {
+    json3 = null;
+  }
+  if (!res.ok) {
+    const vendorCode = json3 && typeof json3 === "object" && typeof json3.error_code === "number" ? Number(json3.error_code) : void 0;
+    return { ok: false, code: classifyStatus(res.status), status: res.status, ...vendorCode !== void 0 ? { vendorCode } : {} };
+  }
+  if (json3 === null) return { ok: false, code: "bad_response", status: res.status };
+  return { ok: true, json: json3 };
+}
+async function timeFilterMatrix(m, creds, fetchImpl, timeoutMs) {
+  const cells = m.destinations.map(() => new Array(m.origins.length).fill(null));
+  let partial = false;
+  for (const sent of buildRequests(m)) {
+    const r = await callTimeFilter(sent.request, creds, fetchImpl, timeoutMs);
+    if (!r.ok) return r;
+    const parsed = parseResponse(r.json, sent, m.origins.length);
+    if (!parsed.ok) return { ok: false, code: parsed.code };
+    for (const [i, row] of parsed.rows) cells[i] = row;
+    partial ||= parsed.partial;
+  }
+  return { ok: true, cells, partial };
+}
+
+// api/_lib/handlers.ts
+var PUBLIC_LIMITS = { perClientPerMinute: 20, perInstancePerHour: 600 };
+function memoryLimiter(limits = PUBLIC_LIMITS) {
+  const clients = /* @__PURE__ */ new Map();
+  let hour = [];
+  return {
+    take(key, now) {
+      hour = hour.filter((t2) => t2 > now - 36e5);
+      const mine = (clients.get(key) ?? []).filter((t2) => t2 > now - 6e4);
+      if (mine.length >= limits.perClientPerMinute || hour.length >= limits.perInstancePerHour) {
+        clients.set(key, mine);
+        return false;
+      }
+      mine.push(now);
+      hour.push(now);
+      clients.set(key, mine);
+      if (clients.size > 5e3) {
+        for (const [k, v] of clients) if (!v.some((t2) => t2 > now - 6e4)) clients.delete(k);
+      }
+      return true;
+    }
+  };
+}
+var instanceLimiter = null;
+function liveDeps(env) {
+  instanceLimiter ??= memoryLimiter();
+  return {
+    env,
+    fetch: (...a) => globalThis.fetch(...a),
+    now: () => Date.now(),
+    log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),
+    limiter: instanceLimiter
+  };
+}
+function clientKey(req) {
+  return (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || req.headers.get("x-real-ip") || "unknown";
+}
+function hostedDeployment(env) {
+  return !!(env.DATABASE_URL ?? "").trim();
+}
+var DEFAULT_TIMEOUT_MS = 8e3;
+function json(status, body, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...extra }
+  });
+}
+function fail(status, code, message, extra = {}) {
+  const body = { ok: false, code, message };
+  return json(status, body, extra);
+}
+function credentials(env) {
+  const appId = (env.TRAVELTIME_APP_ID ?? "").trim();
+  const apiKey = (env.TRAVELTIME_API_KEY ?? "").trim();
+  return appId && apiKey ? { appId, apiKey } : null;
+}
+function crossSite(req) {
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  let host;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    return true;
+  }
+  const own = /* @__PURE__ */ new Set();
+  for (const h of [req.headers.get("x-forwarded-host"), req.headers.get("host")]) if (h) own.add(h.split(",")[0].trim());
+  try {
+    own.add(new URL(req.url).host);
+  } catch {
+  }
+  return !own.has(host);
+}
+var STATUS_FOR = {
+  not_configured: 503,
+  status_unavailable: 503,
+  invalid_request: 400,
+  bad_key: 502,
+  rate_limited: 429,
+  timeout: 504,
+  network: 502,
+  rejected: 502,
+  vendor_error: 502,
+  bad_response: 502,
+  partial: 200,
+  daily_cap: 429,
+  busy: 429
+};
+async function handleTravelMatrix(req, deps) {
+  if (req.method !== "POST") return fail(405, "invalid_request", "Use POST.", { Allow: "POST" });
+  if (hostedDeployment(deps.env)) {
+    deps.log("travel-matrix", { outcome: "closed_hosted" });
+    return fail(404, "not_configured", "Journey times on this site are worked out behind sign-in.");
+  }
+  if (crossSite(req)) return fail(403, "invalid_request", "This service answers this site only.");
+  if (deps.limiter && !deps.limiter.take(clientKey(req), deps.now())) {
+    deps.log("travel-matrix", { outcome: "busy" });
+    return fail(429, "busy", failureMessage("busy"), { "Retry-After": "60" });
+  }
+  if (!(req.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) return fail(415, "invalid_request", "Send JSON.");
+  const text = await req.text();
+  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return fail(413, "invalid_request", "The request is too large.");
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return fail(400, "invalid_request", "The request is not valid JSON.");
+  }
+  const v = validateMatrixRequest(body, deps.now());
+  if (!v.ok) {
+    deps.log("travel-matrix", { outcome: "invalid_request" });
+    return fail(400, "invalid_request", v.message);
+  }
+  const creds = credentials(deps.env);
+  if (!creds) {
+    deps.log("travel-matrix", { outcome: "not_configured" });
+    return fail(503, "not_configured", failureMessage("not_configured"));
+  }
+  const counts = { origins: v.value.origins.length, destinations: v.value.destinations.length };
+  const r = await timeFilterMatrix(v.value, creds, deps.fetch, deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  if (!r.ok) {
+    deps.log("travel-matrix", {
+      outcome: r.code,
+      ...counts,
+      ...r.status !== void 0 ? { vendorStatus: r.status } : {},
+      ...r.vendorCode !== void 0 ? { vendorCode: r.vendorCode } : {}
+    });
+    return fail(STATUS_FOR[r.code], r.code, failureMessage(r.code));
+  }
+  deps.log("travel-matrix", { outcome: r.partial ? "partial" : "ok", ...counts });
+  const out = { ok: true, source: "traveltime", cells: r.cells, partial: r.partial };
+  return json(200, out);
+}
+var CHECK_FROM = { lat: 51.5416, lng: -34e-4 };
+var CHECK_TO = { lat: 51.5178, lng: -0.0823 };
+async function handleTravelStatus(req, deps) {
+  if (req.method !== "GET") return json(405, { error: "Use GET." }, { Allow: "GET" });
+  if (hostedDeployment(deps.env))
+    return json(200, { configured: false, provider: "traveltime", region: deps.env.VERCEL_REGION ?? null });
+  const creds = credentials(deps.env);
+  const out = { configured: !!creds, provider: "traveltime", region: deps.env.VERCEL_REGION ?? null };
+  let wantCheck = false;
+  try {
+    wantCheck = new URL(req.url, "http://localhost").searchParams.get("check") === "1";
+  } catch {
+    wantCheck = false;
+  }
+  if (wantCheck) {
+    if (crossSite(req)) return json(403, { error: "This service answers this site only." });
+    if (deps.limiter && !deps.limiter.take(clientKey(req), deps.now()))
+      return json(429, { error: "Too many requests: try again in a minute." }, { "Retry-After": "60" });
+    if (!creds) out.check = { ok: false, code: "not_configured", message: failureMessage("not_configured") };
+    else {
+      let d = new Date(deps.now() + 2 * 864e5);
+      while (d.getUTCDay() < 2 || d.getUTCDay() > 4) d = new Date(d.getTime() + 864e5);
+      const arriveAt = `${d.toISOString().slice(0, 10)}T09:00:00Z`;
+      const r = await timeFilterMatrix(
+        { origins: [CHECK_FROM], destinations: [{ ...CHECK_TO, arriveAt }] },
+        creds,
+        deps.fetch,
+        deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+      );
+      const cell = r.ok ? r.cells[0][0] : null;
+      if (!r.ok) out.check = { ok: false, code: r.code, message: failureMessage(r.code) };
+      else if (cell && "minutes" in cell) out.check = { ok: true, minutes: cell.minutes };
+      else out.check = { ok: false, code: "partial", message: "TravelTime answered but gave no time for the test journey" };
+      deps.log("travel-status-check", { outcome: out.check.ok ? "ok" : out.check.code });
+    }
+  }
+  return json(200, out);
+}
+
+// src/travel/estimate.ts
+function estimatePublicTransportMinutes(km) {
+  const road = km * 1.3;
+  const walk = km * 1.25 / 4.8 * 60;
+  const speed = km < 3 ? 14 : km < 12 ? 20 : km < 30 ? 28 : 45;
+  const change = km > 8 ? 6 : 0;
+  const pt = 8 + 5 + road / speed * 60 + change;
+  return Math.round(km < 1.5 ? Math.min(walk, pt) : pt);
+}
+function estimateDriveMinutes(km) {
+  const road = km * 1.35;
+  const speed = km < 8 ? 22 : km < 25 ? 35 : 55;
+  return Math.round(4 + road / speed * 60);
+}
+function estimateCells(q) {
+  const out = [];
+  for (const o of q.origins) {
+    for (const d of q.destinations) {
+      const km = haversineKm(o.location, d.location);
+      const minutes = q.mode === "drive" ? estimateDriveMinutes(km) : q.mode === "walk" ? Math.round(km * 1.25 / 4.8 * 60) : estimatePublicTransportMinutes(km);
+      out.push({ originId: o.id, destinationId: d.id, minutes, distanceKm: Math.round(km * 10) / 10, source: "estimate" });
+    }
+  }
+  return out;
+}
+
+// src/travel/traveltime.ts
+async function fetchJson(f, url, init, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await f(url, { ...init, signal: ctrl.signal });
+    let json3 = null;
+    try {
+      json3 = await res.json();
+    } catch {
+      json3 = null;
+    }
+    return { ok: true, status: res.status, json: json3 };
+  } catch {
+    return { ok: false, code: ctrl.signal.aborted ? "timeout" : "network" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function isStatus(x) {
+  return !!x && typeof x === "object" && typeof x.configured === "boolean" && x.provider === "traveltime";
+}
+function chunks(xs, n) {
+  const out = [];
+  for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
+  return out;
+}
+function createTravelTimeProvider(deps) {
+  const base = deps.base ?? "";
+  let cached = null;
+  function status() {
+    if (!cached) {
+      cached = fetchJson(
+        deps.fetch,
+        `${base}/api/travel-status`,
+        { method: "GET", headers: { Accept: "application/json" } },
+        deps.statusTimeoutMs ?? 4e3
+      ).then((r) => {
+        const s = r.ok && r.status === 200 && isStatus(r.json) ? { configured: r.json.configured } : null;
+        if (!s) cached = null;
+        return s;
+      });
+    }
+    return cached;
+  }
+  async function matrix(q) {
+    const estimate = estimateCells(q);
+    const estimateOf = new Map(estimate.map((e) => [`${e.originId}|${e.destinationId}`, e]));
+    const total = estimate.length;
+    const fallBack = (code) => ({
+      cells: estimate,
+      run: { requested: "traveltime", fallback: { code, pairs: total }, counts: { measured: 0, estimated: total, noRoute: 0 } }
+    });
+    if (q.mode !== "public_transport") return fallBack("invalid_request");
+    const s = await status();
+    if (!s) return fallBack("status_unavailable");
+    if (!s.configured) return fallBack("not_configured");
+    const answers = /* @__PURE__ */ new Map();
+    for (const os of chunks(q.origins, MAX_ORIGINS)) {
+      for (const ds of chunks(q.destinations, MAX_DESTINATIONS)) {
+        const body = {
+          origins: os.map((o) => ({ lat: o.location.lat, lng: o.location.lng })),
+          destinations: ds.map((d) => ({ lat: d.location.lat, lng: d.location.lng, arriveAt: ukTimeToIso(q.date, d.arriveBy) }))
+        };
+        const r = await fetchJson(
+          deps.fetch,
+          `${base}/api/travel-matrix`,
+          { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) },
+          deps.timeoutMs ?? 12e3
+        );
+        if (!r.ok) return fallBack(r.code);
+        const parsed = parseMatrixResponse(r.json, body);
+        if (!parsed.ok) return fallBack(parsed.code === "partial" ? "bad_response" : parsed.code);
+        if (r.status !== 200) return fallBack("bad_response");
+        parsed.cells.forEach(
+          (row, di) => row.forEach((c, oi) => {
+            if (!c) return;
+            const o = os[oi];
+            const d = ds[di];
+            const est = estimateOf.get(`${o.id}|${d.id}`);
+            answers.set(`${o.id}|${d.id}`, {
+              originId: o.id,
+              destinationId: d.id,
+              minutes: "noRoute" in c ? null : c.minutes,
+              // TravelTime's route distance when it gives one; otherwise the straight line the estimate uses.
+              distanceKm: "noRoute" in c ? est.distanceKm : c.km ?? est.distanceKm,
+              source: "traveltime"
+            });
+          })
+        );
+      }
+    }
+    const cells = estimate.map((e) => answers.get(`${e.originId}|${e.destinationId}`) ?? e);
+    const measured = cells.filter((c) => c.source === "traveltime").length;
+    const noRoute = cells.filter((c) => c.source === "traveltime" && c.minutes === null).length;
+    const estimated = total - measured;
+    return {
+      cells,
+      run: {
+        requested: "traveltime",
+        fallback: estimated > 0 ? { code: "partial", pairs: estimated } : null,
+        counts: { measured, estimated, noRoute }
+      }
+    };
+  }
+  return { id: "traveltime-v4", matrix };
+}
+
+// server/travel.ts
+var DEFAULT_DAILY_CAP = 500;
+function dailyCapFrom(env) {
+  const raw = (env.TRAVELTIME_DAILY_CAP_PER_COUNCIL ?? "").trim();
+  const n = Number(raw);
+  return raw !== "" && Number.isInteger(n) && n >= 0 && n <= 1e5 ? n : DEFAULT_DAILY_CAP;
+}
+async function reserveTravel(tx, councilId, day, n, cap) {
+  if (n <= 0) return "ok";
+  if (n > cap) return "capped";
+  await tx.query("savepoint travel_usage");
+  try {
+    const r = await tx.query(
+      `insert into placement.travel_usage (council_id, day, requests) values ($1, $2, $3)
+       on conflict (council_id, day) do update set requests = placement.travel_usage.requests + excluded.requests
+       where placement.travel_usage.requests + excluded.requests <= $4
+       returning requests`,
+      [councilId, day, n, cap]
+    );
+    await tx.query("release savepoint travel_usage");
+    return (r.rowCount ?? 0) > 0 ? "ok" : "capped";
+  } catch {
+    await tx.query("rollback to savepoint travel_usage").catch(() => void 0);
+    return "error";
+  }
+}
+function vendorRequests(body) {
+  try {
+    const d = JSON.parse(body).destinations;
+    return Array.isArray(d) ? Math.max(1, Math.ceil(d.length / MAX_SEARCHES_PER_REQUEST)) : 1;
+  } catch {
+    return 1;
+  }
+}
+var refusal = (status, code, message) => new Response(JSON.stringify({ ok: false, code, message }), { status, headers: { "Content-Type": "application/json" } });
+function serverTravel(env, opts = {}) {
+  const base = liveDeps({
+    TRAVELTIME_APP_ID: env.TRAVELTIME_APP_ID,
+    TRAVELTIME_API_KEY: env.TRAVELTIME_API_KEY,
+    VERCEL_REGION: env.VERCEL_REGION
+  });
+  const deps = { ...base, limiter: void 0, ...opts.fetch ? { fetch: opts.fetch } : {} };
+  const dailyCap = dailyCapFrom(env);
+  const configured = !!(env.TRAVELTIME_APP_ID ?? "").trim() && !!(env.TRAVELTIME_API_KEY ?? "").trim();
+  return {
+    configured,
+    dailyCap,
+    forCouncil(tx, councilId, day) {
+      const inProcess = async (input, init) => {
+        const req = new Request(new URL(String(input), "http://in-process"), init);
+        const path = new URL(req.url).pathname;
+        if (path === "/api/travel-status") return handleTravelStatus(req, deps);
+        if (path === "/api/travel-matrix") {
+          const body = await req.text();
+          if (configured) {
+            const held = await reserveTravel(tx, councilId, day, vendorRequests(body), dailyCap);
+            if (held === "capped") return refusal(429, "daily_cap", "This council\u2019s daily allowance of TravelTime requests is used up");
+            if (held === "error") return refusal(503, "status_unavailable", "The use of TravelTime could not be counted, so it was not called");
+          }
+          return handleTravelMatrix(new Request(req.url, { method: "POST", headers: req.headers, body }), deps);
+        }
+        return new Response(null, { status: 404 });
+      };
+      return createTravelTimeProvider({ fetch: inProcess });
+    }
+  };
+}
+async function travelUsage(tx, councilId, day) {
+  const r = await tx.query(`select requests from placement.travel_usage where council_id = $1 and day = $2`, [councilId, day]);
+  return r.rows[0]?.requests ?? 0;
+}
+
 // server/routes.ts
 function bad(message) {
   throw new ApiError(400, "bad_request", message);
@@ -4857,6 +5479,15 @@ var ROUTES = {
       }
     })
   },
+  /** Whether real journey times are switched on, and this council's use of them today (no locations, nothing personal). */
+  travel: {
+    method: "GET",
+    permission: null,
+    write: false,
+    run: async (rc) => ({
+      result: { configured: rc.travel.configured, dailyCap: rc.travel.dailyCap, usedToday: await travelUsage(rc.tx, rc.council.id, rc.ctx.today) }
+    })
+  },
   /** The council's state, unless the browser already holds this revision. */
   state: { method: "GET", permission: null, write: false, run: async () => ({}) },
   search: {
@@ -4866,7 +5497,7 @@ var ROUTES = {
     run: async (rc, input) => {
       const r = await cmdSearch(rc.data, rc.ctx, household(input.household, rc.ctx), {
         id: rc.newSearchId(),
-        travel: rc.travel,
+        travel: rc.travel.forCouncil(rc.tx, rc.council.id, rc.ctx.today),
         transferFrom: optInt(input.transferFrom, "transferFrom"),
         follows: optInt(input.follows, "follows")
       });
@@ -5176,518 +5807,6 @@ function routeFor(op) {
   return ROUTES[op];
 }
 
-// api/_lib/contract.ts
-var MAX_ORIGINS = 60;
-var MAX_DESTINATIONS = 12;
-var CEILING_MINUTES = 240;
-var MAX_BODY_BYTES = 32e3;
-var UK_BOUNDS = { minLat: 49.8, maxLat: 60.9, minLng: -8.7, maxLng: 1.8 };
-var isNum2 = (x) => typeof x === "number" && Number.isFinite(x);
-function inUk(p) {
-  return p.lat >= UK_BOUNDS.minLat && p.lat <= UK_BOUNDS.maxLat && p.lng >= UK_BOUNDS.minLng && p.lng <= UK_BOUNDS.maxLng;
-}
-function point(x, where, extra = []) {
-  if (!x || typeof x !== "object" || Array.isArray(x)) return { ok: false, message: `${where} must be an object` };
-  const o = x;
-  const unknown = Object.keys(o).filter((k) => !["lat", "lng", ...extra].includes(k));
-  if (unknown.length) return { ok: false, message: `${where} has fields that are not accepted: ${unknown.join(", ")}` };
-  if (!isNum2(o.lat) || o.lat < -90 || o.lat > 90) return { ok: false, message: `${where}.lat must be a number from -90 to 90` };
-  if (!isNum2(o.lng) || o.lng < -180 || o.lng > 180) return { ok: false, message: `${where}.lng must be a number from -180 to 180` };
-  if (!inUk({ lat: o.lat, lng: o.lng })) return { ok: false, message: `${where} is outside the UK` };
-  return { ok: true, value: { lat: o.lat, lng: o.lng } };
-}
-var ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
-function validateMatrixRequest(x, nowMs) {
-  if (!x || typeof x !== "object" || Array.isArray(x)) return { ok: false, message: "The request must be a JSON object" };
-  const o = x;
-  const unknown = Object.keys(o).filter((k) => k !== "origins" && k !== "destinations");
-  if (unknown.length) return { ok: false, message: `Fields not accepted: ${unknown.join(", ")}` };
-  if (!Array.isArray(o.origins) || o.origins.length === 0 || o.origins.length > MAX_ORIGINS)
-    return { ok: false, message: `origins must be a list of 1 to ${MAX_ORIGINS} points` };
-  if (!Array.isArray(o.destinations) || o.destinations.length === 0 || o.destinations.length > MAX_DESTINATIONS)
-    return { ok: false, message: `destinations must be a list of 1 to ${MAX_DESTINATIONS} points` };
-  const origins = [];
-  for (let i = 0; i < o.origins.length; i++) {
-    const p = point(o.origins[i], `origins[${i}]`);
-    if (!p.ok) return p;
-    origins.push(p.value);
-  }
-  const destinations = [];
-  for (let i = 0; i < o.destinations.length; i++) {
-    const p = point(o.destinations[i], `destinations[${i}]`, ["arriveAt"]);
-    if (!p.ok) return p;
-    const at = o.destinations[i].arriveAt;
-    if (typeof at !== "string" || !ISO_INSTANT.test(at) || Number.isNaN(Date.parse(at)))
-      return { ok: false, message: `destinations[${i}].arriveAt must be an ISO 8601 date and time` };
-    const ms = Date.parse(at);
-    if (ms < nowMs - 864e5 || ms > nowMs + 548 * 864e5)
-      return { ok: false, message: `destinations[${i}].arriveAt must be between yesterday and 18 months from now` };
-    destinations.push({ ...p.value, arriveAt: at });
-  }
-  return { ok: true, value: { origins, destinations } };
-}
-function parseMatrixResponse(x, req) {
-  const bad2 = (message) => ({ ok: false, code: "bad_response", message });
-  if (!x || typeof x !== "object") return bad2("The journey service did not return JSON");
-  const o = x;
-  if (o.ok === false) {
-    const codes = [
-      "not_configured",
-      "status_unavailable",
-      "invalid_request",
-      "bad_key",
-      "rate_limited",
-      "timeout",
-      "network",
-      "rejected",
-      "vendor_error",
-      "bad_response",
-      "partial"
-    ];
-    const code = codes.includes(o.code) ? o.code : "bad_response";
-    return { ok: false, code, message: typeof o.message === "string" ? o.message.slice(0, 300) : "" };
-  }
-  if (o.ok !== true || o.source !== "traveltime" || typeof o.partial !== "boolean") return bad2("The journey service answered in an unknown form");
-  if (!Array.isArray(o.cells) || o.cells.length !== req.destinations.length) return bad2("The journey service answered for the wrong number of places");
-  const cells = [];
-  for (const row of o.cells) {
-    if (!Array.isArray(row) || row.length !== req.origins.length) return bad2("The journey service answered for the wrong number of properties");
-    const out = [];
-    for (const c of row) {
-      if (c === null) out.push(null);
-      else if (c && typeof c === "object" && c.noRoute === true) out.push({ noRoute: true });
-      else if (c && typeof c === "object") {
-        const m = c.minutes;
-        const km = c.km;
-        if (!isNum2(m) || !Number.isInteger(m) || m < 0 || m > CEILING_MINUTES) return bad2("A journey time was out of range");
-        if (km !== null && (!isNum2(km) || km < 0 || km > 1500)) return bad2("A distance was out of range");
-        out.push({ minutes: m, km });
-      } else return bad2("A journey answer was not understood");
-    }
-    cells.push(out);
-  }
-  return { ok: true, source: "traveltime", cells, partial: o.partial };
-}
-
-// api/_lib/traveltime.ts
-var TRAVELTIME_URL = "https://api.traveltimeapp.com/v4/time-filter";
-var MAX_SEARCHES_PER_REQUEST = 10;
-var TRAVEL_TIME_CEILING_S = CEILING_MINUTES * 60;
-var oid = (i) => `o${i}`;
-var did = (i) => `d${i}`;
-function buildRequests(m) {
-  const out = [];
-  const originLocations = m.origins.map((p, i) => ({ id: oid(i), coords: { lat: p.lat, lng: p.lng } }));
-  for (let start = 0; start < m.destinations.length; start += MAX_SEARCHES_PER_REQUEST) {
-    const idx = m.destinations.map((_, i) => i).slice(start, start + MAX_SEARCHES_PER_REQUEST);
-    out.push({
-      destinationIndexes: idx,
-      request: {
-        locations: [...originLocations, ...idx.map((i) => ({ id: did(i), coords: { lat: m.destinations[i].lat, lng: m.destinations[i].lng } }))],
-        arrival_searches: idx.map((i) => ({
-          id: did(i),
-          arrival_location_id: did(i),
-          departure_location_ids: m.origins.map((_, j) => oid(j)),
-          transportation: { type: "public_transport" },
-          arrival_time: new Date(m.destinations[i].arriveAt).toISOString(),
-          travel_time: TRAVEL_TIME_CEILING_S,
-          properties: ["travel_time", "distance"]
-        }))
-      }
-    });
-  }
-  return out;
-}
-var isNum3 = (x) => typeof x === "number" && Number.isFinite(x);
-function parseResponse(json3, sent, originCount) {
-  const bad2 = (message) => ({ ok: false, code: "bad_response", message });
-  if (!json3 || typeof json3 !== "object" || !Array.isArray(json3.results)) return bad2("No results list in the answer");
-  const results = json3.results;
-  const searchIds = new Set(sent.request.arrival_searches.map((s) => s.id));
-  const rows = /* @__PURE__ */ new Map();
-  let partial = false;
-  const seen = /* @__PURE__ */ new Set();
-  for (const r of results) {
-    if (!r || typeof r !== "object" || typeof r.search_id !== "string" || !searchIds.has(r.search_id)) return bad2("An answer for a search that was not asked");
-    if (seen.has(r.search_id)) return bad2("Two answers for one search");
-    seen.add(r.search_id);
-    if (!Array.isArray(r.locations) || !Array.isArray(r.unreachable)) return bad2("An answer without locations and unreachable lists");
-    const row = new Array(originCount).fill(null);
-    const filled = /* @__PURE__ */ new Set();
-    for (const loc of r.locations) {
-      const i = typeof loc?.id === "string" && /^o\d+$/.test(loc.id) ? Number(loc.id.slice(1)) : -1;
-      if (i < 0 || i >= originCount) return bad2("An answer for a place that was not asked");
-      if (filled.has(i)) return bad2("Two answers for one journey");
-      const props = Array.isArray(loc.properties) ? loc.properties[0] : void 0;
-      const t2 = props?.travel_time;
-      if (!isNum3(t2) || !Number.isInteger(t2) || t2 < 0 || t2 > TRAVEL_TIME_CEILING_S) return bad2("A journey time is missing or out of range");
-      const d = props?.distance;
-      if (d !== void 0 && (!isNum3(d) || d < 0)) return bad2("A distance is not a number");
-      row[i] = { minutes: Math.round(t2 / 60), km: d === void 0 ? null : Math.round(d / 100) / 10 };
-      filled.add(i);
-    }
-    for (const id of r.unreachable) {
-      const i = typeof id === "string" && /^o\d+$/.test(id) ? Number(id.slice(1)) : -1;
-      if (i < 0 || i >= originCount) return bad2("An unreachable place that was not asked");
-      if (filled.has(i)) return bad2("A journey both reachable and unreachable");
-      row[i] = { noRoute: true };
-      filled.add(i);
-    }
-    if (filled.size < originCount) partial = true;
-    rows.set(Number(r.search_id.slice(1)), row);
-  }
-  for (const i of sent.destinationIndexes) {
-    if (!rows.has(i)) {
-      rows.set(i, new Array(originCount).fill(null));
-      partial = true;
-    }
-  }
-  return { ok: true, rows, partial };
-}
-function classifyStatus(status) {
-  if (status === 401 || status === 403) return "bad_key";
-  if (status === 429) return "rate_limited";
-  if (status >= 400 && status < 500) return "rejected";
-  return "vendor_error";
-}
-var MESSAGES = {
-  not_configured: "TravelTime is not configured on this server",
-  status_unavailable: "The journey service could not be checked",
-  invalid_request: "The request was not valid",
-  bad_key: "TravelTime did not accept the key",
-  rate_limited: "TravelTime\u2019s request limit was reached",
-  timeout: "TravelTime did not answer in time",
-  network: "TravelTime could not be reached",
-  rejected: "TravelTime rejected the request",
-  vendor_error: "TravelTime reported an error",
-  bad_response: "TravelTime\u2019s answer was not in the expected form",
-  partial: "TravelTime did not answer for every journey"
-};
-function failureMessage(code) {
-  return MESSAGES[code];
-}
-async function callTimeFilter(request, creds, fetchImpl, timeoutMs) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  let res;
-  try {
-    res = await fetchImpl(TRAVELTIME_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Application-Id": creds.appId,
-        "X-Api-Key": creds.apiKey
-      },
-      body: JSON.stringify(request),
-      signal: ctrl.signal
-    });
-  } catch {
-    return { ok: false, code: ctrl.signal.aborted ? "timeout" : "network" };
-  } finally {
-    clearTimeout(timer);
-  }
-  let json3 = null;
-  try {
-    json3 = await res.json();
-  } catch {
-    json3 = null;
-  }
-  if (!res.ok) {
-    const vendorCode = json3 && typeof json3 === "object" && typeof json3.error_code === "number" ? Number(json3.error_code) : void 0;
-    return { ok: false, code: classifyStatus(res.status), status: res.status, ...vendorCode !== void 0 ? { vendorCode } : {} };
-  }
-  if (json3 === null) return { ok: false, code: "bad_response", status: res.status };
-  return { ok: true, json: json3 };
-}
-async function timeFilterMatrix(m, creds, fetchImpl, timeoutMs) {
-  const cells = m.destinations.map(() => new Array(m.origins.length).fill(null));
-  let partial = false;
-  for (const sent of buildRequests(m)) {
-    const r = await callTimeFilter(sent.request, creds, fetchImpl, timeoutMs);
-    if (!r.ok) return r;
-    const parsed = parseResponse(r.json, sent, m.origins.length);
-    if (!parsed.ok) return { ok: false, code: parsed.code };
-    for (const [i, row] of parsed.rows) cells[i] = row;
-    partial ||= parsed.partial;
-  }
-  return { ok: true, cells, partial };
-}
-
-// api/_lib/handlers.ts
-function liveDeps(env) {
-  return {
-    env,
-    fetch: (...a) => globalThis.fetch(...a),
-    now: () => Date.now(),
-    log: (event, fields) => console.log(JSON.stringify({ event, ...fields }))
-  };
-}
-var DEFAULT_TIMEOUT_MS = 8e3;
-function json(status, body, extra = {}) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...extra }
-  });
-}
-function fail(status, code, message, extra = {}) {
-  const body = { ok: false, code, message };
-  return json(status, body, extra);
-}
-function credentials(env) {
-  const appId = (env.TRAVELTIME_APP_ID ?? "").trim();
-  const apiKey = (env.TRAVELTIME_API_KEY ?? "").trim();
-  return appId && apiKey ? { appId, apiKey } : null;
-}
-function crossSite(req) {
-  const origin = req.headers.get("origin");
-  if (!origin) return false;
-  let host;
-  try {
-    host = new URL(origin).host;
-  } catch {
-    return true;
-  }
-  const own = /* @__PURE__ */ new Set();
-  for (const h of [req.headers.get("x-forwarded-host"), req.headers.get("host")]) if (h) own.add(h.split(",")[0].trim());
-  try {
-    own.add(new URL(req.url).host);
-  } catch {
-  }
-  return !own.has(host);
-}
-var STATUS_FOR = {
-  not_configured: 503,
-  status_unavailable: 503,
-  invalid_request: 400,
-  bad_key: 502,
-  rate_limited: 429,
-  timeout: 504,
-  network: 502,
-  rejected: 502,
-  vendor_error: 502,
-  bad_response: 502,
-  partial: 200
-};
-async function handleTravelMatrix(req, deps) {
-  if (req.method !== "POST") return fail(405, "invalid_request", "Use POST.", { Allow: "POST" });
-  if (crossSite(req)) return fail(403, "invalid_request", "This service answers this site only.");
-  if (!(req.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) return fail(415, "invalid_request", "Send JSON.");
-  const text = await req.text();
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return fail(413, "invalid_request", "The request is too large.");
-  let body;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    return fail(400, "invalid_request", "The request is not valid JSON.");
-  }
-  const v = validateMatrixRequest(body, deps.now());
-  if (!v.ok) {
-    deps.log("travel-matrix", { outcome: "invalid_request" });
-    return fail(400, "invalid_request", v.message);
-  }
-  const creds = credentials(deps.env);
-  if (!creds) {
-    deps.log("travel-matrix", { outcome: "not_configured" });
-    return fail(503, "not_configured", failureMessage("not_configured"));
-  }
-  const counts = { origins: v.value.origins.length, destinations: v.value.destinations.length };
-  const r = await timeFilterMatrix(v.value, creds, deps.fetch, deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  if (!r.ok) {
-    deps.log("travel-matrix", {
-      outcome: r.code,
-      ...counts,
-      ...r.status !== void 0 ? { vendorStatus: r.status } : {},
-      ...r.vendorCode !== void 0 ? { vendorCode: r.vendorCode } : {}
-    });
-    return fail(STATUS_FOR[r.code], r.code, failureMessage(r.code));
-  }
-  deps.log("travel-matrix", { outcome: r.partial ? "partial" : "ok", ...counts });
-  const out = { ok: true, source: "traveltime", cells: r.cells, partial: r.partial };
-  return json(200, out);
-}
-var CHECK_FROM = { lat: 51.5416, lng: -34e-4 };
-var CHECK_TO = { lat: 51.5178, lng: -0.0823 };
-async function handleTravelStatus(req, deps) {
-  if (req.method !== "GET") return json(405, { error: "Use GET." }, { Allow: "GET" });
-  const creds = credentials(deps.env);
-  const out = { configured: !!creds, provider: "traveltime", region: deps.env.VERCEL_REGION ?? null };
-  let wantCheck = false;
-  try {
-    wantCheck = new URL(req.url, "http://localhost").searchParams.get("check") === "1";
-  } catch {
-    wantCheck = false;
-  }
-  if (wantCheck) {
-    if (crossSite(req)) return json(403, { error: "This service answers this site only." });
-    if (!creds) out.check = { ok: false, code: "not_configured", message: failureMessage("not_configured") };
-    else {
-      let d = new Date(deps.now() + 2 * 864e5);
-      while (d.getUTCDay() < 2 || d.getUTCDay() > 4) d = new Date(d.getTime() + 864e5);
-      const arriveAt = `${d.toISOString().slice(0, 10)}T09:00:00Z`;
-      const r = await timeFilterMatrix(
-        { origins: [CHECK_FROM], destinations: [{ ...CHECK_TO, arriveAt }] },
-        creds,
-        deps.fetch,
-        deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
-      );
-      const cell = r.ok ? r.cells[0][0] : null;
-      if (!r.ok) out.check = { ok: false, code: r.code, message: failureMessage(r.code) };
-      else if (cell && "minutes" in cell) out.check = { ok: true, minutes: cell.minutes };
-      else out.check = { ok: false, code: "partial", message: "TravelTime answered but gave no time for the test journey" };
-      deps.log("travel-status-check", { outcome: out.check.ok ? "ok" : out.check.code });
-    }
-  }
-  return json(200, out);
-}
-
-// src/travel/estimate.ts
-function estimatePublicTransportMinutes(km) {
-  const road = km * 1.3;
-  const walk = km * 1.25 / 4.8 * 60;
-  const speed = km < 3 ? 14 : km < 12 ? 20 : km < 30 ? 28 : 45;
-  const change = km > 8 ? 6 : 0;
-  const pt = 8 + 5 + road / speed * 60 + change;
-  return Math.round(km < 1.5 ? Math.min(walk, pt) : pt);
-}
-function estimateDriveMinutes(km) {
-  const road = km * 1.35;
-  const speed = km < 8 ? 22 : km < 25 ? 35 : 55;
-  return Math.round(4 + road / speed * 60);
-}
-function estimateCells(q) {
-  const out = [];
-  for (const o of q.origins) {
-    for (const d of q.destinations) {
-      const km = haversineKm(o.location, d.location);
-      const minutes = q.mode === "drive" ? estimateDriveMinutes(km) : q.mode === "walk" ? Math.round(km * 1.25 / 4.8 * 60) : estimatePublicTransportMinutes(km);
-      out.push({ originId: o.id, destinationId: d.id, minutes, distanceKm: Math.round(km * 10) / 10, source: "estimate" });
-    }
-  }
-  return out;
-}
-
-// src/travel/traveltime.ts
-async function fetchJson(f, url, init, timeoutMs) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await f(url, { ...init, signal: ctrl.signal });
-    let json3 = null;
-    try {
-      json3 = await res.json();
-    } catch {
-      json3 = null;
-    }
-    return { ok: true, status: res.status, json: json3 };
-  } catch {
-    return { ok: false, code: ctrl.signal.aborted ? "timeout" : "network" };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-function isStatus(x) {
-  return !!x && typeof x === "object" && typeof x.configured === "boolean" && x.provider === "traveltime";
-}
-function chunks(xs, n) {
-  const out = [];
-  for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
-  return out;
-}
-function createTravelTimeProvider(deps) {
-  const base = deps.base ?? "";
-  let cached = null;
-  function status() {
-    if (!cached) {
-      cached = fetchJson(
-        deps.fetch,
-        `${base}/api/travel-status`,
-        { method: "GET", headers: { Accept: "application/json" } },
-        deps.statusTimeoutMs ?? 4e3
-      ).then((r) => {
-        const s = r.ok && r.status === 200 && isStatus(r.json) ? { configured: r.json.configured } : null;
-        if (!s) cached = null;
-        return s;
-      });
-    }
-    return cached;
-  }
-  async function matrix(q) {
-    const estimate = estimateCells(q);
-    const estimateOf = new Map(estimate.map((e) => [`${e.originId}|${e.destinationId}`, e]));
-    const total = estimate.length;
-    const fallBack = (code) => ({
-      cells: estimate,
-      run: { requested: "traveltime", fallback: { code, pairs: total }, counts: { measured: 0, estimated: total, noRoute: 0 } }
-    });
-    if (q.mode !== "public_transport") return fallBack("invalid_request");
-    const s = await status();
-    if (!s) return fallBack("status_unavailable");
-    if (!s.configured) return fallBack("not_configured");
-    const answers = /* @__PURE__ */ new Map();
-    for (const os of chunks(q.origins, MAX_ORIGINS)) {
-      for (const ds of chunks(q.destinations, MAX_DESTINATIONS)) {
-        const body = {
-          origins: os.map((o) => ({ lat: o.location.lat, lng: o.location.lng })),
-          destinations: ds.map((d) => ({ lat: d.location.lat, lng: d.location.lng, arriveAt: ukTimeToIso(q.date, d.arriveBy) }))
-        };
-        const r = await fetchJson(
-          deps.fetch,
-          `${base}/api/travel-matrix`,
-          { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) },
-          deps.timeoutMs ?? 12e3
-        );
-        if (!r.ok) return fallBack(r.code);
-        const parsed = parseMatrixResponse(r.json, body);
-        if (!parsed.ok) return fallBack(parsed.code === "partial" ? "bad_response" : parsed.code);
-        if (r.status !== 200) return fallBack("bad_response");
-        parsed.cells.forEach(
-          (row, di) => row.forEach((c, oi) => {
-            if (!c) return;
-            const o = os[oi];
-            const d = ds[di];
-            const est = estimateOf.get(`${o.id}|${d.id}`);
-            answers.set(`${o.id}|${d.id}`, {
-              originId: o.id,
-              destinationId: d.id,
-              minutes: "noRoute" in c ? null : c.minutes,
-              // TravelTime's route distance when it gives one; otherwise the straight line the estimate uses.
-              distanceKm: "noRoute" in c ? est.distanceKm : c.km ?? est.distanceKm,
-              source: "traveltime"
-            });
-          })
-        );
-      }
-    }
-    const cells = estimate.map((e) => answers.get(`${e.originId}|${e.destinationId}`) ?? e);
-    const measured = cells.filter((c) => c.source === "traveltime").length;
-    const noRoute = cells.filter((c) => c.source === "traveltime" && c.minutes === null).length;
-    const estimated = total - measured;
-    return {
-      cells,
-      run: {
-        requested: "traveltime",
-        fallback: estimated > 0 ? { code: "partial", pairs: estimated } : null,
-        counts: { measured, estimated, noRoute }
-      }
-    };
-  }
-  return { id: "traveltime-v4", matrix };
-}
-
-// server/travel.ts
-function serverTravelProvider(env) {
-  const deps = liveDeps({ TRAVELTIME_APP_ID: env.TRAVELTIME_APP_ID, TRAVELTIME_API_KEY: env.TRAVELTIME_API_KEY, VERCEL_REGION: env.VERCEL_REGION });
-  const inProcess = async (input, init) => {
-    const req = new Request(new URL(String(input), "http://in-process"), init);
-    const path = new URL(req.url).pathname;
-    if (path === "/api/travel-status") return handleTravelStatus(req, deps);
-    if (path === "/api/travel-matrix") return handleTravelMatrix(req, deps);
-    return new Response(null, { status: 404 });
-  };
-  return createTravelTimeProvider({ fetch: inProcess });
-}
-
 // server/handler.ts
 var MAX_BODY_BYTES2 = 4e6;
 var live = null;
@@ -5700,7 +5819,7 @@ function liveDeps2(env) {
     config: r.config,
     db: createDb(r.config.databaseUrl),
     keys: remoteKeys(r.config.jwksUrl),
-    travel: serverTravelProvider(env),
+    travel: serverTravel(env),
     staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
     now: () => /* @__PURE__ */ new Date(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields }))

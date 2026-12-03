@@ -12,6 +12,8 @@ export interface Env {
   TRAVELTIME_APP_ID?: string
   TRAVELTIME_API_KEY?: string
   VERCEL_REGION?: string
+  /** Set on a hosted deployment: journey times run on the server behind sign-in, so the public function is closed */
+  DATABASE_URL?: string
 }
 
 export interface Deps {
@@ -21,15 +23,71 @@ export interface Deps {
   log: (event: string, fields: Record<string, string | number | boolean>) => void
   /** Per vendor request; the browser waits a little longer than this */
   timeoutMs?: number
+  /**
+   * The public function's own limit (absent: none, as for the in-process
+   * use by the hosted server, which has a per-council daily cap instead).
+   */
+  limiter?: RateLimiter
 }
 
+/**
+ * A small limit on the public journey-time function, which anyone who can
+ * load the demo can call. A serverless function keeps no shared state, so
+ * this lives in one instance's memory: it slows a single script hammering one
+ * warm instance, and caps what one instance spends per hour, but parallel
+ * instances each have their own count. It is not a substitute for the
+ * vendor's own account limits (docs/ARCHITECTURE.md).
+ */
+export interface RateLimiter {
+  /** True if this request may go ahead; counts it */
+  take(key: string, nowMs: number): boolean
+}
+
+export const PUBLIC_LIMITS = { perClientPerMinute: 20, perInstancePerHour: 600 }
+
+export function memoryLimiter(limits = PUBLIC_LIMITS): RateLimiter {
+  const clients = new Map<string, number[]>()
+  let hour: number[] = []
+  return {
+    take(key, now) {
+      hour = hour.filter(t => t > now - 3_600_000)
+      const mine = (clients.get(key) ?? []).filter(t => t > now - 60_000)
+      if (mine.length >= limits.perClientPerMinute || hour.length >= limits.perInstancePerHour) {
+        clients.set(key, mine)
+        return false
+      }
+      mine.push(now)
+      hour.push(now)
+      clients.set(key, mine)
+      // Forget clients that have gone quiet, so the map stays small.
+      if (clients.size > 5_000) for (const [k, v] of clients) if (!v.some(t => t > now - 60_000)) clients.delete(k)
+      return true
+    },
+  }
+}
+
+let instanceLimiter: RateLimiter | null = null
+
+/** Dependencies for the public functions. The limiter lives as long as the function instance. */
 export function liveDeps(env: Env): Deps {
+  instanceLimiter ??= memoryLimiter()
   return {
     env,
     fetch: (...a) => globalThis.fetch(...a),
     now: () => Date.now(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),
+    limiter: instanceLimiter,
   }
+}
+
+/** Who is calling, for the limit only: the first forwarded address (Vercel sets it), never logged. */
+function clientKey(req: Request): string {
+  return (req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim() || req.headers.get('x-real-ip') || 'unknown'
+}
+
+/** On a hosted deployment the public function is closed: searches run on the server behind sign-in. */
+function hostedDeployment(env: Env): boolean {
+  return !!(env.DATABASE_URL ?? '').trim()
 }
 
 const DEFAULT_TIMEOUT_MS = 8_000
@@ -84,12 +142,22 @@ const STATUS_FOR: Record<FailureCode, number> = {
   vendor_error: 502,
   bad_response: 502,
   partial: 200,
+  daily_cap: 429,
+  busy: 429,
 }
 
 /** POST /api/travel-matrix: coordinates and arrival times in, minutes and distances out. */
 export async function handleTravelMatrix(req: Request, deps: Deps): Promise<Response> {
   if (req.method !== 'POST') return fail(405, 'invalid_request', 'Use POST.', { Allow: 'POST' })
+  if (hostedDeployment(deps.env)) {
+    deps.log('travel-matrix', { outcome: 'closed_hosted' })
+    return fail(404, 'not_configured', 'Journey times on this site are worked out behind sign-in.')
+  }
   if (crossSite(req)) return fail(403, 'invalid_request', 'This service answers this site only.')
+  if (deps.limiter && !deps.limiter.take(clientKey(req), deps.now())) {
+    deps.log('travel-matrix', { outcome: 'busy' })
+    return fail(429, 'busy', failureMessage('busy'), { 'Retry-After': '60' })
+  }
   if (!(req.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return fail(415, 'invalid_request', 'Send JSON.')
   const text = await req.text()
   if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return fail(413, 'invalid_request', 'The request is too large.')
@@ -136,6 +204,8 @@ const CHECK_TO = { lat: 51.5178, lng: -0.0823 }
  */
 export async function handleTravelStatus(req: Request, deps: Deps): Promise<Response> {
   if (req.method !== 'GET') return json(405, { error: 'Use GET.' }, { Allow: 'GET' })
+  if (hostedDeployment(deps.env))
+    return json(200, { configured: false, provider: 'traveltime', region: deps.env.VERCEL_REGION ?? null } satisfies StatusResponse)
   const creds = credentials(deps.env)
   const out: StatusResponse = { configured: !!creds, provider: 'traveltime', region: deps.env.VERCEL_REGION ?? null }
   let wantCheck = false
@@ -146,6 +216,8 @@ export async function handleTravelStatus(req: Request, deps: Deps): Promise<Resp
   }
   if (wantCheck) {
     if (crossSite(req)) return json(403, { error: 'This service answers this site only.' })
+    if (deps.limiter && !deps.limiter.take(clientKey(req), deps.now()))
+      return json(429, { error: 'Too many requests: try again in a minute.' }, { 'Retry-After': '60' })
     if (!creds) out.check = { ok: false, code: 'not_configured', message: failureMessage('not_configured') }
     else {
       // Next Tuesday-to-Thursday morning at 09:00 UTC, a few days ahead.

@@ -3,7 +3,6 @@ import type { JWTVerifyGetKey } from 'jose'
 import { ukDate } from '../src/engine/dates'
 import { assertCan } from '../src/engine/permissions'
 import type { CommandCtx } from '../src/store/commands'
-import type { TravelProvider } from '../src/travel/provider'
 import { AuthError, bearer, remoteKeys, verifyAccessToken } from './auth'
 import { readConfig, type Env, type HostedConfig } from './config'
 import { asAnchor, asCaller, createDb, type Db } from './db'
@@ -11,7 +10,7 @@ import { ApiError, toErrorBody, type ErrorBody } from './errors'
 import { routeFor, type RouteCtx } from './routes'
 import { supabaseStaffAdmin, type StaffAdmin } from './staff'
 import { councilRow, loadCouncil, memberRow, persistChange, staffUser, type HostedState } from './state'
-import { serverTravelProvider } from './travel'
+import { serverTravel, type ServerTravel } from './travel'
 
 // The hosted API as one function of a Request. api/v1.ts wires it to Vercel;
 // the tests and the local stack call it directly. Order of checks: is hosted
@@ -26,7 +25,7 @@ export interface Deps {
   config: HostedConfig
   db: Db
   keys: JWTVerifyGetKey
-  travel: TravelProvider
+  travel: ServerTravel
   staffAdmin: StaffAdmin
   now: () => Date
   log: (event: string, fields: Record<string, string | number | boolean>) => void
@@ -46,7 +45,7 @@ export function liveDeps(env: Env): Deps | { missing: string[] } {
     config: r.config,
     db: createDb(r.config.databaseUrl),
     keys: remoteKeys(r.config.jwksUrl),
-    travel: serverTravelProvider(env),
+    travel: serverTravel(env),
     staffAdmin: supabaseStaffAdmin({ supabaseUrl: r.config.supabaseUrl, serviceRoleKey: r.config.serviceRoleKey }),
     now: () => new Date(),
     log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),

@@ -162,6 +162,8 @@ const MESSAGES: Record<FailureCode, string> = {
   vendor_error: 'TravelTime reported an error',
   bad_response: 'TravelTime’s answer was not in the expected form',
   partial: 'TravelTime did not answer for every journey',
+  daily_cap: 'This council’s daily allowance of TravelTime requests is used up',
+  busy: 'Too many journey requests from one place in a short time',
 }
 export function failureMessage(code: FailureCode): string {
   return MESSAGES[code]

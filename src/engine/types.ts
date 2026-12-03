@@ -387,6 +387,8 @@ export type TravelFailureCode =
   | 'vendor_error'
   | 'bad_response'
   | 'partial'
+  | 'daily_cap'
+  | 'busy'
 
 /**
  * What a search records about its journeys. The first four fields are all a

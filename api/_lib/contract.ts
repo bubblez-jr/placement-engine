@@ -28,6 +28,10 @@ export type FailureCode =
   | 'vendor_error'
   | 'bad_response'
   | 'partial'
+  /** Hosted mode: this council's daily allowance of TravelTime requests is used up */
+  | 'daily_cap'
+  /** The public (demo) function's own limit on requests from one place was reached */
+  | 'busy'
 
 export interface Point {
   lat: number
@@ -149,6 +153,8 @@ export function parseMatrixResponse(x: unknown, req: MatrixRequest): MatrixRespo
       'vendor_error',
       'bad_response',
       'partial',
+      'daily_cap',
+      'busy',
     ]
     const code = codes.includes(o.code as FailureCode) ? (o.code as FailureCode) : 'bad_response'
     return { ok: false, code, message: typeof o.message === 'string' ? o.message.slice(0, 300) : '' }

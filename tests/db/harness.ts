@@ -6,6 +6,7 @@ import { seedProperties, SUPPLIERS } from '../../src/data/properties'
 import { ukDate } from '../../src/engine/dates'
 import type { Property, StaffRole } from '../../src/engine/types'
 import { estimateProvider } from '../../src/travel/estimate'
+import { fixedTravel } from '../../server/travel'
 import { addMember, createCouncil } from '../../server/admin'
 import type { HostedConfig } from '../../server/config'
 import { createDb } from '../../server/db'
@@ -115,7 +116,7 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
     config: testConfig(opts.config),
     db: createDb(inject('dbApiUrl'), opts.poolSize ?? 12),
     keys: createLocalJWKSet(keys.jwks),
-    travel: estimateProvider,
+    travel: fixedTravel(estimateProvider),
     staffAdmin,
     now: () => new Date(),
     log: () => undefined,
@@ -148,7 +149,7 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
     token,
     member,
     async call(op, tok, input = {}, o = {}) {
-      const method = o.method ?? (['session', 'state', 'verify', 'staff'].includes(op) ? 'GET' : 'POST')
+      const method = o.method ?? (['session', 'state', 'verify', 'staff', 'travel'].includes(op) ? 'GET' : 'POST')
       const headers: Record<string, string> = { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(o.headers ?? {}) }
       const req = new Request(`http://local/api/v1?op=${encodeURIComponent(op)}${o.query ?? ''}`, {
         method,
