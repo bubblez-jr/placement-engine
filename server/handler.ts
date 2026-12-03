@@ -222,16 +222,25 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
     })
     // After the commit: urgent reminders for this council. It cannot change or undo the officer's action, and it never throws.
     const committed = after as { councilId: string; name: string; data: HostedState['data']; now: string } | null
-    if (committed)
-      await sendUrgentAfterCommit(
-        fn => asCaller(deps.db, { claims: claimsSeen!, write: true }, fn),
-        committed.councilId,
-        { name: committed.name },
-        committed.data,
-        committed.now,
-        { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log },
-        { budgetMs: deps.urgentBudgetMs },
-      )
+    // The answer waits for it at most the budget (a slow email service must not hold the officer's screen, or run the
+    // function past its time limit); anything still in flight is claimed and is picked up by the next scheduled run.
+    if (committed) {
+      const budget = deps.urgentBudgetMs ?? 4_000
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        sendUrgentAfterCommit(
+          fn => asCaller(deps.db, { claims: claimsSeen!, write: true }, fn),
+          committed.councilId,
+          { name: committed.name },
+          committed.data,
+          committed.now,
+          { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log },
+          { budgetMs: budget },
+        ),
+        new Promise(resolve => (timer = setTimeout(resolve, budget + 500))),
+      ])
+      clearTimeout(timer)
+    }
     return done(out.status, out.payload, 'ok')
   } catch (e) {
     const { status, body } = toErrorBody(e)

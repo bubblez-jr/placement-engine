@@ -6301,16 +6301,23 @@ async function handleApi(req, deps) {
       return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } };
     });
     const committed = after;
-    if (committed)
-      await sendUrgentAfterCommit(
-        (fn) => asCaller(deps.db, { claims: claimsSeen, write: true }, fn),
-        committed.councilId,
-        { name: committed.name },
-        committed.data,
-        committed.now,
-        { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log },
-        { budgetMs: deps.urgentBudgetMs }
-      );
+    if (committed) {
+      const budget = deps.urgentBudgetMs ?? 4e3;
+      let timer;
+      await Promise.race([
+        sendUrgentAfterCommit(
+          (fn) => asCaller(deps.db, { claims: claimsSeen, write: true }, fn),
+          committed.councilId,
+          { name: committed.name },
+          committed.data,
+          committed.now,
+          { sender: deps.sender, appUrl: deps.config.appUrl, log: deps.log },
+          { budgetMs: budget }
+        ),
+        new Promise((resolve) => timer = setTimeout(resolve, budget + 500))
+      ]);
+      clearTimeout(timer);
+    }
     return done(out.status, out.payload, "ok");
   } catch (e) {
     const { status, body } = toErrorBody(e);

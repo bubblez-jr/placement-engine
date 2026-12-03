@@ -364,6 +364,45 @@ describe('without an email key', () => {
   })
 })
 
+describe('a hanging email service', () => {
+  it('never holds the officer’s action past the budget: the command answers, its record stands', async () => {
+    const hang = { configured: true, send: () => new Promise<never>(() => undefined) }
+    const slow = await harness({ sender: hang as never })
+    slow.deps.urgentBudgetMs = 300
+    try {
+      const C = await slow.council('Slow')
+      const hh = { ...SCENARIOS.find(x => x.id === 'outofhours')!.household(start), caseRef: `HN-SLOW-${C.marker.slice(-6)}` }
+      const s = await slow.call('search', C.by.ooh_officer.token, { household: hh })
+      const search = stateOf(s).searches.find(x => x.id === (s.body.result as { searchId: string }).searchId) as SearchResult
+      const d = await slow.call('decide', C.by.ooh_officer.token, {
+        searchId: search.id,
+        input: {
+          outcome: 'accepted',
+          chosenPropertyId: search.recommendedId,
+          reasonText: '',
+          startDate: start,
+          confirmedFullListReviewed: true,
+          emergency: { reasonCode: 'out_of_hours', reasonText: 'Excluded at 23:40; nothing self-contained free tonight.' },
+          moveOnPlan: { targetDate: addDays(start, 35), route: 'self_contained_ta', ownerUserId: C.by.ta_officer.userId },
+        },
+        review: review(),
+      })
+      const t0 = Date.now()
+      const r = await slow.call('out-of-hours', C.by.ooh_officer.token, {
+        seq: (d.body.result as { seq: number }).seq,
+        input: { reason: 'Pregnant, nowhere to stay tonight, no manager reachable.' },
+      })
+      expect(r.status, r.text).toBe(200)
+      expect(Date.now() - t0).toBeLessThan(3_000)
+      const row = await slow.owner.query(`select outcome from placement.reminder_log where council_id = $1 and task_id like 'approval:%'`, [C.id])
+      // Claimed, never sent: left pending, so the next scheduled run takes it over once it is 15 minutes old.
+      expect(row.rows.map(x => x.outcome)).toEqual(['pending'])
+    } finally {
+      await slow.close()
+    }
+  })
+})
+
 describe('the scheduled route', () => {
   it('answers only Vercel cron’s secret (compared in constant time), and 503 where hosted mode is not configured', async () => {
     const { handleApi } = await import('../../server/handler')

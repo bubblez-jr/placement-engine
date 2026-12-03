@@ -23,8 +23,8 @@ import type {
 // list at `now`. Ids are keyed on what the task is about, so running it twice
 // gives the same tasks, and a completion sealed against an id always finds it.
 // Only new facts are stored (as chain events): completion with evidence,
-// reassignment, cancellation. Reminders are in-app only: there is no server
-// to send email yet.
+// reassignment, cancellation. In the demo reminders are in the app only; in
+// hosted mode the server emails them (engine/reminders.ts, server/reminders.ts).
 
 export type TaskKind =
   | 's208'

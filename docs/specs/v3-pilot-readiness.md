@@ -187,6 +187,19 @@ The design as built, the tables, roles, routes and the list of what has not run 
 - A property import can be previewed (what will be added, changed, and refused) before it is applied.
 - Provide the scripts and a short guide for loading a council's first data set.
 
+### Phase C: what was built (branch `v3-pilot-readiness`)
+
+The design and the code are in [ARCHITECTURE.md](../ARCHITECTURE.md#email-reminders-v3-phase-c1-design); switching on in [HOSTED-SETUP.md](../HOSTED-SETUP.md) sections 6 to 8; loading data in [COUNCIL-DATA.md](../COUNCIL-DATA.md).
+
+- **C.1.** `engine/reminders.ts`, `server/email.ts`, `server/reminders.ts`, migration `20261203000200_reminders.sql`. A scheduled job (`op=reminders`, Vercel cron, `CRON_SECRET`) as `placement_reminder` (four functions, no table privileges) sends one digest per person per run; urgent reminders go straight after the command that makes them due, as the caller, never failing the command. Each (task, person, level) is claimed in `reminder_log` before sending, so nothing is sent twice; failures are retried; without a key reminders are logged as not sent. The Tasks screen says how reminders reach people in each mode and lists each person's reminders. Tests: `tests/reminders.test.ts`, `tests/db/reminders.test.ts` (the ladder day 0 to 46, overlap, retries, no key, content, separation), the hosted walkthrough.
+- **C.2.** `server/travel.ts`: TravelTime from the server behind sign-in, a daily cap per council in `travel_usage` (fails closed), the labelled estimate when capped, unconfigured or failing; the public functions closed on a hosted deployment and rate-limited for the demo. Tests: `tests/db/travel.test.ts`, `tests/travel.test.ts`.
+- **C.3.** `engine/referenceImport.ts` and the commands: property and supplier imports previewed, then applied exactly as previewed or refused because the facts changed; every import and policy or subsidy change sealed with who, when, the file's fingerprint and a summary; `npm run council:load` for the first data set; supplier writes (migration `20261203000100_council_data.sql`). Tests: `tests/council-data.test.ts`, `tests/db/council-data.test.ts`, the import race in `tests/db/concurrency.test.ts`, the hosted walkthrough.
+- **Faults from the legal review pack**, each with a regression test in `tests/legal-fixes.test.ts` and walkthrough checks: one six-week limit date everywhere (`sixWeekLimit`), provisional before move-in, and the day-42 wording; no live notice or deadline for a placement that did not go ahead; the address withheld from drafts for a household with a safeguarding flag unless a recorded choice; one s213AA draft per recipient and per school; consent wording; the out-of-area note; the shared unit's real type; HOW-IT-DECIDES's legal bases matching the code; the data and sign-in labels following the record and the mode. The pack's quotations are updated.
+
+### Phase C decisions and deviations
+
+See [ARCHITECTURE.md, Decisions and deviations (phase C)](../ARCHITECTURE.md#decisions-and-deviations-phase-c). In short: reminders are once per person per level, not per task; "overdue" supersedes an unsent "due soon"; urgent tasks are emailed as soon as they open; emails carry the kind of task, never its title; non-urgent reminders wait for working hours; the repository's cron is daily (any Vercel plan) and a pilot needs hourly on Vercel Pro; suppliers are never deleted by an import; sealing of imports and policy changes is hosted only (the demo is unchanged); the review window is left as sealed when a placement ends (a new question for the solicitor, 10.1(d)).
+
 ## Phase D: assurance and close-out (points 10, 11)
 
 ### D.1 Security
