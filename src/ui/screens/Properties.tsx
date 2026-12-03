@@ -12,6 +12,9 @@ import type { Property } from '../../engine/types'
 import { UNIT_LABEL } from '../criteria'
 import { gbp, NotAllowed, PageHeader, Section } from '../bits'
 import { useUser } from '../../auth/session'
+import type { ImportPreview } from '../../engine/referenceImport'
+import { ImportPreviewView } from '../importPreview'
+import { SuppliersSection } from '../suppliers'
 import { check } from '../../engine/permissions'
 
 function complianceStatus(p: Property, req: string[], today: Date): { cls: string; text: string } {
@@ -60,7 +63,7 @@ function OccupancyCell({ property, periods, today }: { property: Property; perio
 }
 
 export function Properties() {
-  const { data, activeRuleset, confirmAvailability, importProperties, occupancy, tasks, now } = useApp()
+  const { data, activeRuleset, confirmAvailability, importProperties, previewPropertyImport, occupancy, tasks, now } = useApp()
   const today = ukDate(now)
   const supplyTasks = tasks.filter(t => t.propertyId && t.status === 'open')
   const user = useUser()
@@ -69,11 +72,29 @@ export function Properties() {
   const [csv, setCsv] = useState('')
   const [mode, setMode] = useState<'add' | 'replace'>('add')
   const [result, setResult] = useState<{ ok: boolean; title: string; lines: string[]; warnings: string[] } | null>(null)
+  const [preview, setPreview] = useState<ImportPreview | null>(null)
+  const [busy, setBusy] = useState(false)
   const todayDate = parseDate(today)
+  const shared = !!previewPropertyImport
+
+  async function runPreview() {
+    setResult(null)
+    setBusy(true)
+    try {
+      setPreview(await previewPropertyImport!({ text: csv, mode }))
+    } catch (err) {
+      const lines = err instanceof ValidationError ? err.issues.filter(i => i.severity === 'error').map(i => i.message) : [(err as Error).message]
+      setResult({ ok: false, title: 'The file could not be previewed:', lines, warnings: [] })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function runImport() {
+    setBusy(true)
     try {
-      const r = await importProperties({ text: csv, mode })
+      const r = await importProperties({ text: csv, mode, ...(preview ? { previewSha256: preview.previewSha256 } : {}) })
+      setPreview(null)
       const n = (k: string[], word: string) => (k.length ? `${k.length} ${word}` : '')
       setResult({
         ok: true,
@@ -83,7 +104,15 @@ export function Properties() {
       })
     } catch (err) {
       const lines = err instanceof ValidationError ? err.issues.filter(i => i.severity === 'error').map(i => i.message) : [(err as Error).message]
-      setResult({ ok: false, title: 'Nothing was imported. Fix these and import the file again:', lines, warnings: [] })
+      setPreview(null)
+      setResult({
+        ok: false,
+        title: shared ? 'Nothing was imported:' : 'Nothing was imported. Fix these and import the file again:',
+        lines,
+        warnings: [],
+      })
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -173,6 +202,8 @@ export function Properties() {
         <TaskList tasks={supplyTasks} empty="No open tasks on properties." />
       </Section>
 
+      {shared && <SuppliersSection />}
+
       <Section title="Import from a spreadsheet">
         {!canImport.ok && <NotAllowed reason={`${canImport.reason} Supply and compliance officers and administrators import properties.`} className="mb-3" />}
         <p className="mb-2 text-sm text-muted">
@@ -182,7 +213,7 @@ export function Properties() {
           or live in more of them.
         </p>
         <div className="mb-2 flex flex-wrap gap-2">
-          <button className="btn" onClick={() => setCsv(propertiesToCsv(data.properties.slice(0, 3)))}>
+          <button className="btn" onClick={() => (setCsv(propertiesToCsv(data.properties.slice(0, 3))), setPreview(null))}>
             Fill with an example
           </button>
           <label className="btn cursor-pointer">
@@ -194,7 +225,7 @@ export function Properties() {
               className="sr-only"
               onChange={async e => {
                 const f = e.target.files?.[0]
-                if (f) setCsv(await f.text())
+                if (f) (setCsv(await f.text()), setPreview(null))
               }}
             />
           </label>
@@ -203,20 +234,28 @@ export function Properties() {
           id="csv"
           className="input hash min-h-40 !text-[0.8rem]"
           value={csv}
-          onChange={e => setCsv(e.target.value)}
+          onChange={e => (setCsv(e.target.value), setPreview(null))}
           placeholder="id,uprn,label,address,…"
         />
         <div className="mt-3 flex flex-wrap items-center gap-4">
           <label className="flex items-center gap-2">
-            <input id="mode-add" type="radio" name="mode" checked={mode === 'add'} onChange={() => setMode('add')} /> Add or update by id
+            <input id="mode-add" type="radio" name="mode" checked={mode === 'add'} onChange={() => (setMode('add'), setPreview(null))} /> Add or update by id
           </label>
           <label className="flex items-center gap-2">
-            <input id="mode-replace" type="radio" name="mode" checked={mode === 'replace'} onChange={() => setMode('replace')} /> Replace the whole inventory
+            <input id="mode-replace" type="radio" name="mode" checked={mode === 'replace'} onChange={() => (setMode('replace'), setPreview(null))} /> Replace
+            the whole inventory
           </label>
-          <button className="btn btn-primary" disabled={!csv.trim() || !canImport.ok} onClick={runImport}>
-            Import
-          </button>
+          {shared ? (
+            <button id="import-preview" className="btn btn-primary" disabled={!csv.trim() || !canImport.ok || busy} onClick={runPreview}>
+              Preview the import
+            </button>
+          ) : (
+            <button className="btn btn-primary" disabled={!csv.trim() || !canImport.ok} onClick={runImport}>
+              Import
+            </button>
+          )}
         </div>
+        {preview && <ImportPreviewView preview={preview} noun="property" busy={busy} onApply={runImport} onDiscard={() => setPreview(null)} />}
         {result && (
           <div className="mt-3 grid gap-2" id="import-result">
             <div className={`callout ${result.ok ? 'border-good bg-good-soft' : 'border-bad bg-bad-soft'}`} role={result.ok ? 'status' : 'alert'}>

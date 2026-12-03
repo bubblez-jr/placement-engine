@@ -18,6 +18,9 @@ beforeAll(async () => {
 })
 afterAll(() => h.close())
 
+/** POST routes that carry a body but change nothing (a file to read or preview): they take no lock. */
+const READ_ONLY_POSTS = ['import-household', 'import-preview', 'supplier-preview']
+
 describe('the route table', () => {
   it('has no route for the demo-only actions: in hosted mode they do not exist', () => {
     for (const [op, r] of Object.entries(ROUTES)) {
@@ -32,7 +35,7 @@ describe('the route table', () => {
   })
 
   it('every write route takes the council lock; reads never write', () => {
-    for (const [op, r] of Object.entries(ROUTES)) expect(r.write, op).toBe(r.method === 'POST' && op !== 'import-household')
+    for (const [op, r] of Object.entries(ROUTES)) expect(r.write, op).toBe(r.method === 'POST' && !READ_ONLY_POSTS.includes(op))
   })
 
   it('answers 503 for every route when hosted mode is not configured, and reads nothing', async () => {

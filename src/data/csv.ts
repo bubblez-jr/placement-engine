@@ -1,4 +1,4 @@
-import type { ComplianceItem, Property, UnitType } from '../engine/types'
+import type { ComplianceItem, Property, Supplier, UnitType } from '../engine/types'
 import { splitCsvLine as splitLine } from '../engine/csvLine'
 import { MAX_UNITS, unitsOf } from '../engine/occupancy'
 import { isRealDate } from '../engine/validate'
@@ -270,4 +270,61 @@ export function propertiesToCsv(props: Property[]): string {
       .join(','),
   )
   return [CSV_COLUMNS.join(','), ...rows].join('\n')
+}
+
+// ---------- Suppliers ----------
+
+export const SUPPLIER_COLUMNS = ['id', 'name', 'approved'] as const
+export const MAX_SUPPLIER_ROWS = 500
+
+export interface SupplierCsvResult {
+  suppliers: Supplier[]
+  errors: string[]
+  warnings: string[]
+}
+
+/**
+ * Read a supplier list: id, name, approved (yes/no: on the council's DPS or
+ * framework). Every row is checked; the caller refuses the whole file on any
+ * error. Pure.
+ */
+export function parseSuppliersCsv(text: string): SupplierCsvResult {
+  const none = (msg: string): SupplierCsvResult => ({ suppliers: [], errors: [msg], warnings: [] })
+  if (text.length > 200_000)
+    return none(`The file is too large (${Math.round(text.length / 1000)} KB). Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`)
+  if (/[\u0000-\u0008\u000E-\u001F]/.test(text) || text.startsWith('PK') || text.startsWith('%PDF'))
+    return none('This does not look like a CSV file. Save the spreadsheet as CSV (comma separated values) and try again.')
+  const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0)
+  if (lines.length < 2) return none('The file needs a header row and at least one supplier.')
+  if (lines.length - 1 > MAX_SUPPLIER_ROWS) return none(`The file has ${lines.length - 1} rows. Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`)
+  const header = splitLine(lines[0].replace(/^﻿/, '')).map(h => h.toLowerCase())
+  const missing = SUPPLIER_COLUMNS.filter(c => !header.includes(c))
+  if (missing.length) return none(`Missing columns: ${missing.join(', ')}.`)
+  const suppliers: Supplier[] = []
+  const errors: string[] = []
+  const unknown = header.filter(h => h && !(SUPPLIER_COLUMNS as readonly string[]).includes(h))
+  const warnings: string[] = unknown.length ? [`Columns not used: ${unknown.join(', ')}.`] : []
+  const seen = new Map<string, number>()
+  lines.slice(1).forEach((line, idx) => {
+    const cells = splitLine(line)
+    const get = (c: string) => (cells[header.indexOf(c)] ?? '').trim()
+    const rowNo = idx + 2
+    const problems: string[] = []
+    const id = get('id')
+    const name = get('name')
+    const approved = get('approved').toLowerCase()
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(id)) problems.push(`id must be letters, digits, dots, dashes or underscores, at most 40 (it says "${id}")`)
+    else if (seen.has(id)) problems.push(`id ${id} is also on row ${seen.get(id)}`)
+    if (name.length < 2 || name.length > 200) problems.push('name must be 2 to 200 characters')
+    if (!['yes', 'no'].includes(approved)) problems.push(`approved must be yes or no (it says "${get('approved')}")`)
+    if (id) seen.set(id, seen.get(id) ?? rowNo)
+    if (problems.length) errors.push(`Row ${rowNo}${id ? ` (${id})` : ''}: ${problems.join('; ')}.`)
+    else suppliers.push({ id, name, approved: approved === 'yes' })
+  })
+  return { suppliers, errors, warnings }
+}
+
+export function suppliersToCsv(suppliers: Supplier[]): string {
+  const q = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+  return [SUPPLIER_COLUMNS.join(','), ...suppliers.map(s => [q(s.id), q(s.name), s.approved ? 'yes' : 'no'].join(','))].join('\n')
 }

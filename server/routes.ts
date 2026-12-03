@@ -13,7 +13,10 @@ import {
   cmdExport,
   cmdExtendStay,
   cmdImportHousehold,
-  cmdImportProperties,
+  cmdApplyPropertyImport,
+  cmdApplySupplierImport,
+  cmdPreviewPropertyImport,
+  cmdPreviewSupplierImport,
   cmdPlaceOutOfHours,
   cmdReleaseNoticeAddress,
   cmdPublishRuleset,
@@ -70,6 +73,8 @@ export interface Route {
   write: boolean
   /** The route changes the membership table itself (and seals the change), so the staff list may differ afterwards */
   staffChange?: boolean
+  /** The route changes the supplier list (and seals the change) */
+  supplierChange?: boolean
   /** Searches the handler must load even if they are older than the recent ones */
   searchIds?: (input: Record<string, unknown>) => string[]
   run: (rc: RouteCtx, input: Record<string, unknown>) => Promise<RouteResult>
@@ -89,6 +94,8 @@ const int = (v: unknown, name: string): number =>
 const optInt = (v: unknown, name: string): number | undefined => (v === undefined || v === null ? undefined : int(v, name))
 const strings = (v: unknown, name: string, max = 500): string[] =>
   Array.isArray(v) && v.length <= max && v.every(x => typeof x === 'string' && x.length <= 200) ? (v as string[]) : bad(`${name} must be a list of ids.`)
+const importMode = (input: Record<string, unknown>) =>
+  input.mode === 'replace' ? 'replace' : input.mode === 'add' ? 'add' : bad('mode must be add or replace.')
 const role = (v: unknown): StaffRole => (typeof v === 'string' && (ROLES as string[]).includes(v) ? (v as StaffRole) : bad('Choose a role from the list.'))
 
 function reviewLog(v: unknown): ReviewLog {
@@ -283,16 +290,46 @@ export const ROUTES = {
       return { data: r.data, result: { version: r.ruleset.version } }
     },
   },
+  /** What a property import would do, worked out on the council's data now. Changes nothing, so it takes no lock. */
+  'import-preview': {
+    method: 'POST',
+    permission: 'edit_properties',
+    write: false,
+    run: async (rc, input) => ({
+      result: await cmdPreviewPropertyImport(rc.data, rc.ctx, { text: str(input.text, 'text', 3_000_000), mode: importMode(input) }),
+    }),
+  },
+  /** Apply exactly what was previewed (worked out again under the lock), and seal it. */
   'import-properties': {
     method: 'POST',
     permission: 'edit_properties',
     write: true,
     run: async (rc, input) => {
-      const { data, ...summary } = cmdImportProperties(rc.data, rc.ctx, {
+      const r = await cmdApplyPropertyImport(rc.data, rc.ctx, {
         text: str(input.text, 'text', 3_000_000),
-        mode: input.mode === 'replace' ? 'replace' : input.mode === 'add' ? 'add' : bad('mode must be add or replace.'),
+        mode: importMode(input),
+        previewSha256: str(input.previewSha256 ?? '', 'previewSha256', 64),
       })
-      return { data, result: summary }
+      return { data: r.data, result: { preview: r.preview, seq: r.record.seq } }
+    },
+  },
+  'supplier-preview': {
+    method: 'POST',
+    permission: 'edit_properties',
+    write: false,
+    run: async (rc, input) => ({ result: await cmdPreviewSupplierImport(rc.data, rc.ctx, { text: str(input.text, 'text', 200_000) }) }),
+  },
+  'import-suppliers': {
+    method: 'POST',
+    permission: 'edit_properties',
+    write: true,
+    supplierChange: true,
+    run: async (rc, input) => {
+      const r = await cmdApplySupplierImport(rc.data, rc.ctx, {
+        text: str(input.text, 'text', 200_000),
+        previewSha256: str(input.previewSha256 ?? '', 'previewSha256', 64),
+      })
+      return { data: r.data, result: { preview: r.preview, seq: r.record.seq } }
     },
   },
   'confirm-availability': {

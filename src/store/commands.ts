@@ -58,7 +58,16 @@ import { noticesOf, RELEASE_REASON_MIN_CHARS } from '../audit/notices'
 import { SYNTHETIC_DECISION_NOTE, SYNTHETIC_NOTE } from '../audit/labels'
 import { sha256Hex } from '../audit/hash'
 import { followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
-import { parsePropertiesCsv } from '../data/csv'
+import { parsePropertiesCsv, parseSuppliersCsv } from '../data/csv'
+import {
+  FactsChangedError,
+  previewBody,
+  previewSummary,
+  propertyImportPreview,
+  rulesetChanges,
+  supplierImportPreview,
+  type ImportPreview,
+} from '../engine/referenceImport'
 import { applyImport, validateInventoryChange, type ImportMode } from '../engine/inventory'
 import type { TravelProvider } from '../travel/provider'
 import { activeRulesetOf, staffOf, type AppData, type HashedRuleset, type ReviewLog } from './data'
@@ -577,7 +586,35 @@ export async function cmdPublishRuleset(d: AppData, ctx: CommandCtx, draft: Rule
     throw new ValidationError([
       { path: 'subsidy', severity: 'error', message: 'The subsidy table changes only by importing it, with its source: it cannot be edited here.' },
     ])
-  return publishVersion(d, ctx, draft, equalityNote)
+  return sealPolicy(ctx, activeRulesetOf(d), await publishVersion(d, ctx, draft, equalityNote), 'policy')
+}
+
+/**
+ * Hosted mode: a new policy version is also a sealed record in the council's
+ * chain (who, when, which version replaced which, a short list of what
+ * changed and, for the subsidy table, the file's fingerprint). The demo keeps
+ * its behaviour: the signed version alone.
+ */
+async function sealPolicy(
+  ctx: CommandCtx,
+  before: HashedRuleset,
+  r: { data: AppData; ruleset: HashedRuleset },
+  kind: 'policy' | 'subsidy',
+  fileSha256?: string,
+): Promise<{ data: AppData; ruleset: HashedRuleset }> {
+  if (!ctx.hosted) return r
+  const changes = rulesetChanges(before as unknown as Record<string, unknown>, r.ruleset as unknown as Record<string, unknown>)
+  const sealed = await appendEvent(r.data, ctx, null, {
+    type: 'reference_data_changed',
+    kind,
+    summary: `Version ${r.ruleset.version} replaces ${before.version}.`,
+    version: r.ruleset.version,
+    previousVersion: before.version,
+    rulesetHash: r.ruleset.hash!,
+    changes,
+    ...(fileSha256 ? { fileSha256 } : {}),
+  })
+  return { data: sealed.data, ruleset: r.ruleset }
 }
 
 /**
@@ -607,7 +644,7 @@ export async function cmdPublishSubsidyTable(
       source: `Official DWP January 2011 LHA rates: ${citation} (dated ${input.sourceDate}), loaded on ${ctx.today} by ${ctx.user!.name}.`,
     },
   }
-  return publishVersion(d, ctx, draft, input.equalityNote ?? '')
+  return sealPolicy(ctx, active, await publishVersion(d, ctx, draft, input.equalityNote ?? ''), 'subsidy', await sha256Hex(input.csv ?? ''))
 }
 
 export interface PropertyImportResult {
@@ -659,6 +696,115 @@ export function cmdImportProperties(d: AppData, ctx: CommandCtx, input: { text: 
   const r = parsePropertiesCsv(input.text ?? '', ctx.now, `${ctx.user!.name} (import)`)
   if (r.errors.length) throw new ValidationError(r.errors.map(message => ({ path: 'csv', severity: 'error' as const, message })))
   return cmdReplaceProperties(d, ctx, r.properties, input.mode, r.warnings)
+}
+
+// ---------- The council's shared reference data (hosted mode): preview, then apply exactly that ----------
+
+async function sealed(p: Omit<ImportPreview, 'previewSha256'>): Promise<ImportPreview> {
+  return { ...p, previewSha256: await sha256Hex(canonicalize(previewBody(p))) }
+}
+
+/** What importing this property file would do now. Changes nothing. */
+export async function cmdPreviewPropertyImport(d: AppData, ctx: CommandCtx, input: { text: string; mode: ImportMode }): Promise<ImportPreview> {
+  assertCan(ctx.user, 'edit_properties')
+  if (input.mode !== 'add' && input.mode !== 'replace')
+    throw new ValidationError([{ path: 'csv', severity: 'error', message: 'Choose whether to add or replace.' }])
+  const text = input.text ?? ''
+  const r = parsePropertiesCsv(text, ctx.now, `${ctx.user!.name} (import)`)
+  return sealed(
+    propertyImportPreview({
+      current: d.properties,
+      incoming: r.properties,
+      mode: input.mode,
+      rowErrors: r.errors,
+      rowWarnings: r.warnings,
+      occupancy: occupancyNow(d, ctx.now),
+      today: ctx.today,
+      suppliers: d.suppliers,
+      fileSha256: await sha256Hex(text),
+      rows: Math.max(0, text.split(/\r?\n/).filter(l => l.trim()).length - 1),
+    }),
+  )
+}
+
+function confirmMatches(now: ImportPreview, previewSha256: string | undefined) {
+  if (!previewSha256 || !/^[0-9a-f]{64}$/.test(previewSha256))
+    throw new ValidationError([{ path: 'csv', severity: 'error', message: 'Preview the import first, then confirm what the preview showed.' }])
+  if (now.previewSha256 !== previewSha256)
+    throw new FactsChangedError(
+      `Nothing was imported: the data changed after your preview (now: ${previewSummary(now)}${now.refused.length ? ` ${now.refused.length} problem${now.refused.length === 1 ? '' : 's'}.` : ''}). Preview the file again and check what it would do.`,
+    )
+  if (now.refused.length) throw new ValidationError(now.refused.map(message => ({ path: 'csv', severity: 'error' as const, message })))
+}
+
+/**
+ * Apply a property import the officer previewed. The preview is worked out
+ * again on the data as it is now (under the council's lock in hosted mode);
+ * if it is not exactly what was shown, nothing changes. The import is sealed
+ * with who, when, the file's fingerprint and what changed.
+ */
+export async function cmdApplyPropertyImport(
+  d: AppData,
+  ctx: CommandCtx,
+  input: { text: string; mode: ImportMode; previewSha256?: string },
+): Promise<{ data: AppData; preview: ImportPreview; record: ChainRecord<PlacementEvent> }> {
+  const preview = await cmdPreviewPropertyImport(d, ctx, input)
+  confirmMatches(preview, input.previewSha256)
+  const applied = cmdImportProperties(d, ctx, input)
+  const record = await appendEvent(applied.data, ctx, null, {
+    type: 'reference_data_changed',
+    kind: 'properties',
+    summary: previewSummary(preview),
+    fileSha256: preview.fileSha256,
+    mode: input.mode,
+    added: preview.added.map(x => x.id),
+    changed: preview.changed.map(x => x.id),
+    removed: preview.removed.map(x => x.id),
+    unchanged: preview.unchanged.length,
+  })
+  return { data: record.data, preview, record: record.record }
+}
+
+/** What importing this supplier file would do now. Changes nothing. */
+export async function cmdPreviewSupplierImport(d: AppData, ctx: CommandCtx, input: { text: string }): Promise<ImportPreview> {
+  assertCan(ctx.user, 'edit_properties')
+  const text = input.text ?? ''
+  const r = parseSuppliersCsv(text)
+  return sealed(
+    supplierImportPreview({
+      current: d.suppliers,
+      incoming: r.suppliers,
+      rowErrors: r.errors,
+      rowWarnings: r.warnings,
+      properties: d.properties,
+      fileSha256: await sha256Hex(text),
+      rows: Math.max(0, text.split(/\r?\n/).filter(l => l.trim()).length - 1),
+    }),
+  )
+}
+
+/** Apply a supplier import exactly as previewed: added or updated by id, never deleted; sealed like a property import. */
+export async function cmdApplySupplierImport(
+  d: AppData,
+  ctx: CommandCtx,
+  input: { text: string; previewSha256?: string },
+): Promise<{ data: AppData; preview: ImportPreview; record: ChainRecord<PlacementEvent> }> {
+  const preview = await cmdPreviewSupplierImport(d, ctx, input)
+  confirmMatches(preview, input.previewSha256)
+  const incoming = parseSuppliersCsv(input.text).suppliers
+  const ids = new Set(incoming.map(x => x.id))
+  const suppliers = [...d.suppliers.filter(x => !ids.has(x.id)), ...incoming].sort((a, b) => a.id.localeCompare(b.id))
+  const record = await appendEvent({ ...d, suppliers }, ctx, null, {
+    type: 'reference_data_changed',
+    kind: 'suppliers',
+    summary: previewSummary(preview),
+    fileSha256: preview.fileSha256,
+    mode: 'add',
+    added: preview.added.map(x => x.id),
+    changed: preview.changed.map(x => x.id),
+    unchanged: preview.unchanged.length,
+  })
+  return { data: record.data, preview, record: record.record }
 }
 
 export function cmdConfirmAvailability(d: AppData, ctx: CommandCtx, propertyId: string): AppData {

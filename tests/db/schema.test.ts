@@ -15,7 +15,7 @@ const EXPECTED: Record<string, { select: boolean; insert: boolean; update: boole
   councils: { select: true, insert: false, update: true, delete: false },
   members: { select: true, insert: true, update: true, delete: false },
   policy_versions: { select: true, insert: true, update: false, delete: false },
-  suppliers: { select: true, insert: false, update: false, delete: false },
+  suppliers: { select: true, insert: true, update: true, delete: false },
   properties: { select: true, insert: true, update: true, delete: true },
   searches: { select: true, insert: true, update: false, delete: false },
   chain_heads: { select: true, insert: false, update: false, delete: false },
@@ -77,6 +77,56 @@ describe('migrations', () => {
     await o.end()
     const after = (await h.owner.query<{ t: string }>(`select tablename as t from pg_tables where schemaname = 'placement' order by 1`)).rows.map(r => r.t)
     expect(after).toEqual(tables)
+  })
+
+  it('applied on top of a database at the phase B state, with data in it: nothing lost, every later migration in force', async () => {
+    const su = new URL(inject('dbSuperUrl'))
+    const name = `${inject('dbName')}_from_b`
+    const root = new pg.Client({ connectionString: su.toString() })
+    await root.connect()
+    await root.query(`drop database if exists ${name} with (force)`)
+    await root.query(`create database ${name} owner placement_owner`)
+    await root.end()
+    const at = (u: URL) => Object.assign(new URL(u.toString()), { pathname: `/${name}` }).toString()
+    const s = new pg.Client({ connectionString: at(su) })
+    await s.connect()
+    await s.query(readFileSync('tests/db/supabase-compat.sql', 'utf8'))
+    await s.end()
+    const o = new pg.Client({ connectionString: at(new URL(inject('dbOwnerUrl'))) })
+    await o.connect()
+    try {
+      const [phaseB, ...later] = migrationFiles()
+      expect(phaseB).toMatch(/20261202000100_placement_schema\.sql$/)
+      await o.query(readFileSync(phaseB, 'utf8'))
+      const { createCouncil } = await import('../../server/admin')
+      const { SUPPLIERS } = await import('../../src/data/properties')
+      const { id } = await createCouncil(o, { name: 'Phase B council', syntheticInventory: true })
+      const before = (
+        await o.query(
+          `select (select count(*) from placement.properties where council_id = $1)::int as p, (select count(*) from placement.suppliers where council_id = $1)::int as s`,
+          [id],
+        )
+      ).rows[0]
+      expect(later.length).toBeGreaterThan(0)
+      for (const f of later) await o.query(readFileSync(f, 'utf8'))
+      for (const f of migrationFiles()) await o.query(readFileSync(f, 'utf8'))
+      const after = (
+        await o.query(
+          `select (select count(*) from placement.properties where council_id = $1)::int as p, (select count(*) from placement.suppliers where council_id = $1)::int as s`,
+          [id],
+        )
+      ).rows[0]
+      expect(after).toEqual(before)
+      expect(before.s).toBe(SUPPLIERS.length)
+      const tablesThere = (await o.query<{ t: string }>(`select tablename as t from pg_tables where schemaname = 'placement' order by 1`)).rows.map(r => r.t)
+      expect(tablesThere).toEqual(tables)
+    } finally {
+      await o.end()
+      const r = new pg.Client({ connectionString: su.toString() })
+      await r.connect()
+      await r.query(`drop database if exists ${name} with (force)`)
+      await r.end()
+    }
   })
 
   it('every table is known to this test, so a new table must be added here with its policies', () => {

@@ -176,7 +176,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       const rc: RouteCtx = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory }
       const result = await route.run(rc, input)
       if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } }
-      await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange })
+      await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange, supplierChange: route.supplierChange })
       const revision = council.revision + 1
       return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } }
     })

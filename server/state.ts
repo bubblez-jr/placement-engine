@@ -146,10 +146,11 @@ export async function persistChange(
   actorId: string,
   before: AppData,
   after: AppData,
-  opts: { staffChange?: boolean } = {},
+  opts: { staffChange?: boolean; supplierChange?: boolean } = {},
 ): Promise<{ records: number }> {
   if (after.tamperBackup) throw new StateError('The tamper demonstration does not exist in hosted mode.')
-  if (canonicalize(after.suppliers) !== canonicalize(before.suppliers)) throw new StateError('Suppliers cannot change through this command.')
+  if (!opts.supplierChange && canonicalize(after.suppliers) !== canonicalize(before.suppliers))
+    throw new StateError('Suppliers cannot change through this command.')
   if (!opts.staffChange && canonicalize(after.staff ?? []) !== canonicalize(before.staff ?? []))
     throw new StateError('Staff cannot change through this command.')
 
@@ -193,6 +194,17 @@ export async function persistChange(
       rs.hash,
       canonicalize(rs),
     ])
+  }
+
+  // Suppliers (the supplier import only): added or updated by id, never deleted.
+  if (opts.supplierChange) {
+    const had = new Map(before.suppliers.map(x => [x.id, canonicalize(x)]))
+    if (before.suppliers.some(x => !after.suppliers.some(y => y.id === x.id))) throw new StateError('A supplier cannot be removed.')
+    for (const x of after.suppliers) {
+      if (!had.has(x.id)) await tx.query(`insert into placement.suppliers (council_id, id, body) values ($1, $2, $3)`, [councilId, x.id, JSON.stringify(x)])
+      else if (had.get(x.id) !== canonicalize(x))
+        await tx.query(`update placement.suppliers set body = $3 where council_id = $1 and id = $2`, [councilId, x.id, JSON.stringify(x)])
+    }
   }
 
   // Properties: compared by content.

@@ -11,7 +11,11 @@ Order: part 2 (legal-review faults, one commit each), then C.3, C.2, C.1, then w
 - Faults 2-4 (notices): src/audit/notices.ts (noticesOf, deadlinesNow), event notice_address_released, cmdReleaseNoticeAddress, route notice-address (+separation attack), DecisionRecord Notices UI. Pack 9.2/9.3/9.5/10.1(d). Bundle rebuilt. Walkthrough not yet extended for these.
 - Fault 5 (consent wording): consent.tsx, Decide, tasks, decision.ts; pack 8.1/8.2/8.3.
 - Fault 6 (small ones): search.ts note, gates sharedKind, HOW-IT-DECIDES bases + test, audit/labels.ts (data and sign-in labels; hosted ctx.hosted -> 'SYNTHETIC TRIAL DATA' notes). Pack 2.4/4.2/15.2/15.3.
+- C.3 council data: engine/referenceImport.ts (previews, fingerprint, FactsChangedError, rulesetChanges); commands cmdPreview/ApplyPropertyImport, cmdPreview/ApplySupplierImport, policy sealing when ctx.hosted; event reference_data_changed; routes import-preview, import-properties (needs previewSha256), supplier-preview, import-suppliers; migration 20261203000100 (supplier grants); server/load.ts + scripts/load-council-data.mjs (npm run council:load); UI ui/importPreview.tsx, ui/suppliers.tsx (hosted only); docs/COUNCIL-DATA.md. Tests: tests/council-data.test.ts, tests/db/council-data.test.ts, separation attacks, concurrency import race now preview-then-apply, schema test phase-B upgrade.
 
 ## Next
 
-7. C.3 council data; C.2 journey times; C.1 reminders.
+7. C.2 journey times (server/travel.ts cap + travel_usage; demo function rate limit).
+8. C.1 reminders (design in ARCHITECTURE first).
+9. Walkthroughs (demo: notices, consent, six-week, safeguarding, ended placement; hosted: reminders, tasks wording, import preview seen by another officer).
+10. Docs (ARCHITECTURE, HOW-IT-DECIDES, HOSTED-SETUP, PILOT-READINESS, README, spec), final checks, delete this file.

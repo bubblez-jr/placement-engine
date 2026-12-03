@@ -1,6 +1,7 @@
 import { OccupancyConflictError } from '../src/engine/occupancy'
 import { PermissionError } from '../src/engine/permissions'
 import { ValidationError } from '../src/engine/validate'
+import { FactsChangedError } from '../src/engine/referenceImport'
 import type { Issue } from '../src/engine/types'
 import { AuthError } from './auth'
 import { MisconfiguredError } from './db'
@@ -59,6 +60,7 @@ export function toErrorBody(e: unknown): { status: number; body: ErrorBody } {
   if (e instanceof AuthError) return { status: AUTH_STATUS[e.code], body: { ok: false, code: e.code, message: e.message } }
   if (e instanceof PermissionError) return { status: 403, body: { ok: false, code: 'forbidden', message: e.message } }
   if (e instanceof ValidationError) return { status: 422, body: { ok: false, code: 'invalid', message: e.message, issues: e.issues } }
+  if (e instanceof FactsChangedError) return { status: 409, body: { ok: false, code: 'stale', message: e.message, stale: true } }
   if (e instanceof OccupancyConflictError) return { status: 409, body: { ok: false, code: 'taken', message: e.message, conflicts: e.conflicts } }
   if (e instanceof MisconfiguredError)
     return { status: 503, body: { ok: false, code: 'misconfigured', message: 'The service is not set up correctly. Tell the administrator.' } }

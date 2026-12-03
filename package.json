@@ -26,7 +26,8 @@
     "backup:export": "node scripts/backup-export.mjs",
     "backup:verify": "node scripts/backup-verify.mjs",
     "council:create": "node scripts/create-council.mjs",
-    "hosted:local": "node scripts/hosted-local.mjs"
+    "hosted:local": "node scripts/hosted-local.mjs",
+    "council:load": "node scripts/load-council-data.mjs"
   },
   "dependencies": {
     "@react-pdf/renderer": "4.9.0",

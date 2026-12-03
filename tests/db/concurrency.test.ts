@@ -181,15 +181,22 @@ describe('B.4 no simultaneous double booking (real Postgres)', () => {
       const target = s.search.recommendedId!
       const st = stateOf(await h.call('state', c.by.ta_officer.token))
       const csv = propertiesToCsv(st.properties.filter(p => p.id !== target))
+      // The officer previews the import (nothing placed there yet: it would be applied as shown), then confirms while the decision lands.
+      const preview = await h.call('import-preview', c.by.compliance_officer.token, { text: csv, mode: 'replace' })
+      expect((preview.body.result as { refused: string[] }).refused).toEqual([])
+      const previewSha256 = (preview.body.result as { previewSha256: string }).previewSha256
       const { ra, rb } = await race(
         () => decide(h, c.by.ta_officer, s.search, target),
-        () => h.call('import-properties', c.by.compliance_officer.token, { text: csv, mode: 'replace' }),
+        () => h.call('import-properties', c.by.compliance_officer.token, { text: csv, mode: 'replace', previewSha256 }),
       )
       const ok = [ra, rb].filter(r => r.status === 200)
       expect(ok, `trial ${i}: ${ra.text.slice(0, 300)} / ${rb.text.slice(0, 300)}`).toHaveLength(1)
       if (ra.status === 200) {
         decisionWon++
-        expect(rb.status).toBe(422) // the import would take the room from a household: refused
+        // The facts changed after the preview (the import would now take the room from a household): nothing applied, and it says so.
+        expect(rb.status).toBe(409)
+        expect(rb.body.code).toBe('stale')
+        expect(rb.body.message).toMatch(/data changed after your preview/)
       } else {
         importWon++
         expect(ra.status).toBe(400)

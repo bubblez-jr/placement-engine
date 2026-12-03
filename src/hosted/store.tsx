@@ -7,7 +7,8 @@ import { occupancyOf } from '../engine/occupancy'
 import type { Action } from '../engine/permissions'
 import type { StaffUser } from '../engine/types'
 import { AppContext, type AppApi } from '../store/app'
-import { cmdImportHousehold, openCases, type PropertyImportResult } from '../store/commands'
+import { cmdImportHousehold, openCases } from '../store/commands'
+import type { ImportPreview } from '../engine/referenceImport'
 import { activeRulesetOf, type AppData, type ReviewLog } from '../store/data'
 import { SignedOutError, type ApiClient, type StaleFlag } from './api'
 
@@ -181,8 +182,18 @@ export function HostedAppProvider({
         return result
       },
       async importProperties(input) {
-        const { result } = await send<Omit<PropertyImportResult, 'data'>>('import-properties', input, 'edit_properties')
-        return result
+        const { result } = await send<{ preview: ImportPreview }>('import-properties', input, 'edit_properties')
+        const p = result.preview
+        return { added: p.added.map(x => x.id), updated: p.changed.map(x => x.id), removed: p.removed.map(x => x.id), warnings: p.warnings }
+      },
+      async previewPropertyImport(input) {
+        return (await send<ImportPreview>('import-preview', input, 'edit_properties')).result
+      },
+      async previewSupplierImport(input) {
+        return (await send<ImportPreview>('supplier-preview', input, 'edit_properties')).result
+      },
+      async importSuppliers(input) {
+        return (await send<{ preview: ImportPreview }>('import-suppliers', input, 'edit_properties')).result.preview
       },
       async confirmAvailability(propertyId) {
         await send('confirm-availability', { propertyId }, 'confirm_availability')

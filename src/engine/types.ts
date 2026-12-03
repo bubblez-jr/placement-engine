@@ -770,6 +770,28 @@ export type PlacementEventBody =
       reason: string
     }
   | {
+      /**
+       * Hosted mode: the council's shared reference data changed. Who and when
+       * are the record's actor and time; this holds the file's fingerprint and
+       * a summary of what changed, never a copy of the file.
+       */
+      type: 'reference_data_changed'
+      kind: 'properties' | 'suppliers' | 'policy' | 'subsidy'
+      summary: string
+      /** SHA-256 of the imported file, exactly as given (imports and the subsidy table) */
+      fileSha256?: string
+      mode?: 'add' | 'replace'
+      added?: string[]
+      changed?: string[]
+      removed?: string[]
+      unchanged?: number
+      /** Policy: the version published, the one it replaced, and the new version's hash */
+      version?: string
+      previousVersion?: string
+      rulesetHash?: string
+      changes?: string[]
+    }
+  | {
       type: 'records_exported'
       format: ExportFormat
       delivery: 'download' | 'clipboard'

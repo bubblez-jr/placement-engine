@@ -39,6 +39,7 @@ import {
   type PropertyImportResult,
 } from './commands'
 import type { HouseholdImport } from '../engine/householdImport'
+import type { ImportPreview } from '../engine/referenceImport'
 import type { SubsidyImportInput } from '../engine/subsidyTable'
 import { activeRulesetOf, seed, type AppData, type HashedRuleset, type ReviewLog } from './data'
 import { cmdReset, seedDemo } from './demo'
@@ -94,7 +95,15 @@ export interface AppApi {
   /** Seal the export record, then hand back what to deliver */
   exportRecords: (req: ExportRequest) => Promise<{ content: string | null; fileName: string; seq: number }>
   /** Import a property list from CSV text: all or nothing, with row numbers for every problem */
-  importProperties: (input: { text: string; mode: 'add' | 'replace' }) => Promise<Omit<PropertyImportResult, 'data'>>
+  importProperties: (input: { text: string; mode: 'add' | 'replace'; previewSha256?: string }) => Promise<Omit<PropertyImportResult, 'data'>>
+  /**
+   * Hosted mode only: the council's shared data. Preview what an import would
+   * do, then apply exactly that (importProperties / importSuppliers with the
+   * preview's fingerprint). Absent in the demo, which imports directly.
+   */
+  previewPropertyImport?: (input: { text: string; mode: 'add' | 'replace' }) => Promise<ImportPreview>
+  previewSupplierImport?: (input: { text: string }) => Promise<ImportPreview>
+  importSuppliers?: (input: { text: string; previewSha256: string }) => Promise<ImportPreview>
   confirmAvailability: (propertyId: string) => Promise<void>
   verify: () => Promise<ChainCheck>
   tamper: () => void

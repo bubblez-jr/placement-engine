@@ -30,7 +30,7 @@ import {
   type PlacementBase,
 } from '../engine/placement'
 import { deriveTasks, ownerLabel, type CaseFacts, type Task } from '../engine/tasks'
-import type { StaffChange, StaffMemberRef, StaffRole } from '../engine/types'
+import type { PlacementEventBody, StaffChange, StaffMemberRef, StaffRole } from '../engine/types'
 import type { ChainRecord, DecisionRecord } from './chain'
 import { isDecisionSnapshot, isPlacementEvent, type DecisionSnapshot, type PlacementEvent } from './snapshot'
 
@@ -176,13 +176,16 @@ export function recordKind(r: ChainRecord): string {
       return 'Staff access changed'
     case 'notice_address_released':
       return `Address included in a notice${about}`
+    case 'reference_data_changed':
+      return REFERENCE_KIND_LABEL[p.event.kind]
   }
 }
 
 export function caseRefOf(r: ChainRecord): string {
   if (isDecisionSnapshot(r.snapshot)) return r.snapshot.search.household.caseRef
   if (r.snapshot.caseRef) return r.snapshot.caseRef
-  return r.snapshot.event.type === 'records_exported' ? 'All placements' : r.snapshot.event.type === 'staff_changed' ? 'Staff' : 'Property task'
+  const t = r.snapshot.event.type
+  return t === 'records_exported' ? 'All placements' : t === 'staff_changed' ? 'Staff' : t === 'reference_data_changed' ? 'Council data' : 'Property task'
 }
 
 export function actorNameOf(r: ChainRecord): string {
@@ -346,6 +349,23 @@ export function staffChangeText(change: StaffChange, m: StaffMemberRef, previous
   }
 }
 
+export const REFERENCE_KIND_LABEL = {
+  properties: 'Property list imported',
+  suppliers: 'Supplier list imported',
+  policy: 'Policy version published',
+  subsidy: 'Subsidy table loaded',
+} as const
+
+/** One plain sentence for a change to the council's reference data (hosted mode). */
+export function referenceChangeText(b: Extract<PlacementEventBody, { type: 'reference_data_changed' }>): string {
+  const ids = (label: string, xs?: string[]) =>
+    xs && xs.length ? ` ${label}: ${xs.slice(0, 20).join(', ')}${xs.length > 20 ? ` and ${xs.length - 20} more` : ''}.` : ''
+  const file = b.fileSha256 ? ` File fingerprint ${b.fileSha256.slice(0, 16)}.` : ''
+  if (b.kind === 'policy' || b.kind === 'subsidy')
+    return `${REFERENCE_KIND_LABEL[b.kind]}: version ${b.version}${b.previousVersion ? ` (replacing ${b.previousVersion})` : ''}. ${(b.changes ?? []).join('; ')}.${file}`
+  return `${REFERENCE_KIND_LABEL[b.kind]}${b.mode === 'replace' ? ' (replacing the whole list)' : ''}: ${b.summary}${ids('Added', b.added)}${ids('Changed', b.changed)}${ids('Removed', b.removed)}${file}`
+}
+
 /** One plain sentence for a later record, for the placement history, the audit pack and the PDF. */
 export function describeEvent(e: PlacementEvent): string {
   const b = e.event
@@ -388,6 +408,8 @@ export function describeEvent(e: PlacementEvent): string {
       return `Task cancelled: ${b.title}. Reason: “${b.reason}”`
     case 'staff_changed':
       return staffChangeText(b.change, b.member, b.previousRole)
+    case 'reference_data_changed':
+      return referenceChangeText(b)
     case 'notice_address_released':
       return `The officer chose to include the new address in the draft ${b.notice === 's208' ? 'notice to the receiving council' : 'notifications to school, GP and health visitor'}, although the household has a safeguarding flag. Reason: ${quoted(b.reason)}`
     case 'records_exported':

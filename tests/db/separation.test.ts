@@ -23,6 +23,7 @@ const snapshotOf = async (councilId: string) => {
     head: await q(`select seq, row_hash from placement.chain_heads where council_id = $1`),
     chain: await q(`select seq, row_hash, payload from placement.chain_records where council_id = $1 order by seq`),
     properties: await q(`select id, body::text from placement.properties where council_id = $1 order by id`),
+    suppliers: await q(`select id, body::text from placement.suppliers where council_id = $1 order by id`),
     members: await q(`select user_id, role, active, name from placement.members where council_id = $1 order by user_id`),
     policies: await q(`select version, hash from placement.policy_versions where council_id = $1 order by ord`),
     searches: await q(`select id from placement.searches where council_id = $1 order by id`),
@@ -60,13 +61,20 @@ beforeAll(async () => {
 })
 afterAll(() => h.close())
 
+const importText = () =>
+  propertiesToCsv([{ ...bState.properties.find(p => p.id === 'P01')!, label: 'Imported by A', address: 'Imported by A (synthetic)', nightlyCharge: 99 }])
+// B-ONLY-1 is B's: the file uses another id that looks like it, so a leak of B's id would show.
+const bOnlyText = () =>
+  propertiesToCsv([{ ...bState.properties.find(p => p.id === 'P01')!, id: 'A-ONLY-1', label: 'Imported by A', address: 'Imported by A (synthetic)' }])
+const supplierText = () => `id,name,approved\n${bState.suppliers[0].id},Renamed by A,yes`
+
 /** Everything that would show B's data in a response. */
 const leaks = (r: ApiReply) =>
   [B.marker, B.id, bOnly.searchId, bOnly.propertyId, bOnly.userId, B.by.admin.userId, `B-CASE-${B.marker}`, `B-OPEN-${B.marker}`].filter(x =>
     r.text.includes(x),
   )
 
-type Attack = { as: StaffRole; input: () => Record<string, unknown>; expect: (r: ApiReply) => void }
+type Attack = { as: StaffRole; input: () => Record<string, unknown> | Promise<Record<string, unknown>>; expect: (r: ApiReply) => void }
 
 const refused = (r: ApiReply) => expect([400, 403, 404, 409, 422], r.text).toContain(r.status)
 const ownCouncilOnly = (r: ApiReply) => expect(r.status, r.text).toBe(200)
@@ -138,16 +146,34 @@ const ATTACKS: Record<RouteName, Attack[]> = {
   'publish-subsidy': [
     { as: 'head_of_service', input: () => ({ input: { csv: 'brma,1_bed\nX,1', citation: 'x', sourceDate: '2011-01-01' } }), expect: refused },
   ],
+  'import-preview': [
+    // A preview of an update to a property id both councils have: worked out on A's inventory only.
+    { as: 'compliance_officer', input: () => ({ text: importText(), mode: 'add' }), expect: ownCouncilOnly },
+    // A file naming B's own property: for A it is simply a new property; nothing of B's is shown.
+    { as: 'compliance_officer', input: () => ({ text: bOnlyText(), mode: 'replace' }), expect: r => expect([200], r.text).toContain(r.status) },
+  ],
   'import-properties': [
+    // Without a preview: refused.
+    { as: 'compliance_officer', input: () => ({ text: importText(), mode: 'add' }), expect: refused },
     {
-      // An update to a property id both councils have: it lands in A's inventory only (B's rows are checked unchanged below).
+      // An update to a property id both councils have, previewed then applied: it lands in A's inventory only (B's rows are checked unchanged below).
       as: 'compliance_officer',
-      input: () => ({
-        text: propertiesToCsv([
-          { ...bState.properties.find(p => p.id === 'P01')!, label: 'Imported by A', address: 'Imported by A (synthetic)', nightlyCharge: 99 },
-        ]),
-        mode: 'add',
-      }),
+      input: async () => {
+        const p = await h.call('import-preview', A.by.compliance_officer.token, { text: importText(), mode: 'add' })
+        return { text: importText(), mode: 'add', previewSha256: (p.body.result as { previewSha256: string }).previewSha256 }
+      },
+      expect: ownCouncilOnly,
+    },
+  ],
+  'supplier-preview': [{ as: 'admin', input: () => ({ text: supplierText() }), expect: ownCouncilOnly }],
+  'import-suppliers': [
+    { as: 'admin', input: () => ({ text: supplierText() }), expect: refused },
+    {
+      as: 'admin',
+      input: async () => {
+        const p = await h.call('supplier-preview', A.by.admin.token, { text: supplierText() })
+        return { text: supplierText(), previewSha256: (p.body.result as { previewSha256: string }).previewSha256 }
+      },
       expect: ownCouncilOnly,
     },
   ],
@@ -188,7 +214,7 @@ describe('B.3 separation of councils, route by route', () => {
     for (const [op, attacks] of Object.entries(ATTACKS) as [RouteName, Attack[]][]) {
       for (const a of attacks) {
         const member = A.by[a.as] as Member
-        const r = await h.call(op, member.token, a.input())
+        const r = await h.call(op, member.token, await a.input())
         calls++
         expect(leaks(r), `${op} as ${a.as}: ${r.text.slice(0, 400)}`).toEqual([])
         a.expect(r)
@@ -226,7 +252,7 @@ describe('B.3 separation of councils, route by route', () => {
         ['aal1', aal1, 401],
         ['deactivated', off.token, 403],
       ] as const) {
-        const r = await h.call(op, token, ATTACKS[op][0].input())
+        const r = await h.call(op, token, await ATTACKS[op][0].input())
         expect(r.status, `${op} with ${who}: ${r.text}`).toBe(status)
         expect(r.text).not.toContain(A.marker)
         expect(leaks(r)).toEqual([])

@@ -602,6 +602,211 @@ function validateHousehold(h, today, context = {}) {
   return issues;
 }
 
+// src/audit/canonical.ts
+function canonicalize(value) {
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("canonicalize: non-finite number");
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => v === void 0 ? "null" : canonicalize(v)).join(",")}]`;
+  if (typeof value === "object") {
+    const obj2 = value;
+    const keys = Object.keys(obj2).filter((k) => obj2[k] !== void 0).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalize(obj2[k])}`).join(",")}}`;
+  }
+  throw new Error(`canonicalize: unsupported type ${typeof value}`);
+}
+
+// src/engine/inventory.ts
+function applyImport(current, incoming, mode) {
+  const ids = new Set(incoming.map((p) => p.id));
+  const had = new Set(current.map((p) => p.id));
+  const next = mode === "replace" ? incoming : [...current.filter((p) => !ids.has(p.id)), ...incoming];
+  return {
+    next,
+    added: incoming.filter((p) => !had.has(p.id)).map((p) => p.id),
+    updated: incoming.filter((p) => had.has(p.id)).map((p) => p.id),
+    removed: mode === "replace" ? current.filter((p) => !ids.has(p.id)).map((p) => p.id) : []
+  };
+}
+var count = (n, p) => `${n} ${unitNoun(p, n)}`;
+function validateInventoryChange(current, change, occupancy, today) {
+  const issues = [];
+  const live2 = occupancy.filter((o) => o.kind !== "past" && (o.to === null || o.to > today));
+  const nextById = new Map(change.next.map((p) => [p.id, p]));
+  for (const before of current) {
+    const periods = live2.filter((o) => o.propertyId === before.id);
+    if (periods.length === 0) continue;
+    const after = nextById.get(before.id);
+    const first = periods.map((o) => o.from > today ? o.from : today).sort()[0];
+    if (!after) {
+      issues.push({
+        path: "csv",
+        severity: "error",
+        message: `${before.label} (${before.id}) is not in the file, but ${count(periods.length, before)} ${periods.length === 1 ? "is" : "are"} held, booked or lived in from ${formatDate(first)}. Keep it in the file, or end those placements first.`
+      });
+      continue;
+    }
+    const units = unitsOf(after);
+    if (units < unitsOf(before)) {
+      const over = capacityFor(live2, before.id, units + 1, today, null);
+      if (over.full)
+        issues.push({
+          path: "csv",
+          severity: "error",
+          message: `${before.label} (${before.id}): the file gives ${count(units, before)}, but ${count(over.peak, before)} ${over.peak === 1 ? "is" : "are"} held, booked or lived in on ${formatDate(over.fullRanges[0].from)}. Keep at least ${over.peak}, or end those placements first.`
+        });
+    }
+    const ends = periods.map((o) => o.to);
+    const lastEnd = ends.includes(null) ? null : ends.sort().reverse()[0];
+    if (after.availableUntil && (lastEnd === null || after.availableUntil < lastEnd) && after.availableUntil !== before.availableUntil)
+      issues.push({
+        path: "csv",
+        severity: "warning",
+        message: `${before.label} (${before.id}): availability would end on ${formatDate(after.availableUntil)}, before a placement there ends. The officer gets a task to arrange the move or agree an extension.`
+      });
+    if (after.availableFrom > before.availableFrom && after.availableFrom > first)
+      issues.push({
+        path: "csv",
+        severity: "warning",
+        message: `${before.label} (${before.id}): availability would start on ${formatDate(after.availableFrom)}, after a placement there has started or is due to start (${formatDate(first)}). Check the date with the supplier.`
+      });
+  }
+  return issues;
+}
+
+// src/engine/referenceImport.ts
+var STAMPS = /* @__PURE__ */ new Set(["availabilityConfirmedAt", "availabilityConfirmedBy"]);
+function fieldsChanged(before, after) {
+  const a = before;
+  const b = after;
+  const keys = [.../* @__PURE__ */ new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !STAMPS.has(k)).sort();
+  return keys.filter((k) => canonicalize(a[k] ?? null) !== canonicalize(b[k] ?? null));
+}
+function previewBody(p) {
+  const { kind, mode, fileSha256, rows, added, changed, unchanged, removed, refused, warnings } = p;
+  return { kind, mode, fileSha256, rows, added, changed, unchanged, removed, refused, warnings };
+}
+function propertyImportPreview(input) {
+  const { current, incoming, mode } = input;
+  const byId = new Map(current.map((p) => [p.id, p]));
+  const added = [];
+  const changed = [];
+  const unchanged = [];
+  for (const p of incoming) {
+    const before = byId.get(p.id);
+    if (!before) added.push({ id: p.id, label: p.label });
+    else {
+      const fields = fieldsChanged(before, p);
+      if (fields.length) changed.push({ id: p.id, label: p.label, fields });
+      else unchanged.push({ id: p.id, label: p.label });
+    }
+  }
+  const change = applyImport(current, incoming, mode);
+  const removed = change.removed.map((id) => ({ id, label: byId.get(id)?.label ?? id }));
+  const refused = [...input.rowErrors];
+  const seen = /* @__PURE__ */ new Set();
+  for (const p of incoming) {
+    if (seen.has(p.id)) refused.push(`Property id ${p.id} appears more than once.`);
+    seen.add(p.id);
+  }
+  if (incoming.length === 0 && mode === "replace" && !input.rowErrors.length)
+    refused.push("Replacing the inventory with an empty list would remove every property.");
+  const issues = input.rowErrors.length ? [] : validateInventoryChange(current, change, input.occupancy, input.today);
+  refused.push(...issues.filter((i) => i.severity === "error").map((i) => i.message));
+  const warnings = [
+    ...input.rowWarnings,
+    ...issues.filter((i) => i.severity === "warning").map((i) => i.message),
+    ...incoming.filter((p) => !input.suppliers.some((s) => s.id === p.supplierId)).map((p) => `${p.label} (${p.id}): supplier ${p.supplierId} is not on the supplier list, so the property is ruled out of searches until it is.`)
+  ];
+  return { kind: "properties", mode, fileSha256: input.fileSha256, rows: input.rows, added, changed, unchanged, removed, refused, warnings };
+}
+function supplierImportPreview(input) {
+  const byId = new Map(input.current.map((s) => [s.id, s]));
+  const added = [];
+  const changed = [];
+  const unchanged = [];
+  const warnings = [...input.rowWarnings];
+  for (const s of input.incoming) {
+    const before = byId.get(s.id);
+    if (!before) added.push({ id: s.id, label: s.name });
+    else {
+      const fields = fieldsChanged(before, s);
+      if (fields.length) changed.push({ id: s.id, label: s.name, fields });
+      else unchanged.push({ id: s.id, label: s.name });
+      if (before.approved && !s.approved) {
+        const n = input.properties.filter((p) => p.supplierId === s.id).length;
+        if (n)
+          warnings.push(
+            `${s.name} (${s.id}) would no longer be approved: its ${n} propert${n === 1 ? "y is" : "ies are"} ruled out of new searches. Placements already made are not changed.`
+          );
+      }
+    }
+  }
+  return {
+    kind: "suppliers",
+    mode: "add",
+    fileSha256: input.fileSha256,
+    rows: input.rows,
+    added,
+    changed,
+    unchanged,
+    removed: [],
+    refused: [...input.rowErrors],
+    warnings
+  };
+}
+function previewSummary(p) {
+  const noun = p.kind === "properties" ? ["property", "properties"] : ["supplier", "suppliers"];
+  const n = (k) => `${k} ${k === 1 ? noun[0] : noun[1]}`;
+  const parts = [
+    p.added.length && `${n(p.added.length)} added`,
+    p.changed.length && `${n(p.changed.length)} changed`,
+    p.removed.length && `${n(p.removed.length)} removed`,
+    p.unchanged.length && `${n(p.unchanged.length)} unchanged`
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(", ")}.` : "Nothing in the file.";
+}
+var FactsChangedError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "FactsChangedError";
+  }
+};
+function rulesetChanges(before, after) {
+  const skip = /* @__PURE__ */ new Set(["version", "effectiveFrom", "signOff", "hash", "subsidy"]);
+  const out = [];
+  const keys = [.../* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !skip.has(k)).sort();
+  for (const k of keys) {
+    if (canonicalize(before[k] ?? null) === canonicalize(after[k] ?? null)) continue;
+    if (k === "criteria" && Array.isArray(before[k]) && Array.isArray(after[k])) {
+      const was = new Map(before[k].map((c) => [c.key, c]));
+      for (const c of after[k]) {
+        const w = was.get(c.key);
+        if (!w) out.push(`New factor: ${c.label}`);
+        else if (w.weight !== c.weight) out.push(`Weight of ${c.label}: ${w.weight} to ${c.weight}`);
+        else if (canonicalize(w) !== canonicalize(c)) out.push(`${c.label}: settings changed`);
+      }
+      continue;
+    }
+    const v = (x) => typeof x === "number" || typeof x === "boolean" || typeof x === "string" && x.length <= 60 ? String(x) : null;
+    const a = v(before[k]);
+    const b = v(after[k]);
+    out.push(a !== null && b !== null ? `${k}: ${a} to ${b}` : `${k} changed`);
+  }
+  const sb = before.subsidy;
+  const sa = after.subsidy;
+  if (canonicalize(sb ?? null) !== canonicalize(sa ?? null)) {
+    const table = (s) => Object.keys(s?.lhaJan2011Weekly ?? {}).length;
+    out.push(
+      `Subsidy table: ${String(sa?.status ?? "illustrative")}${sa?.citation ? `, ${String(sa.citation)}` : ""}, ${table(sa)} rental market areas (was ${String(sb?.status ?? "illustrative")}, ${table(sb)})`
+    );
+  }
+  return out.length ? out : ["No change to the rules (a new signed version of the same rules)"];
+}
+
 // server/staff.ts
 var StaffAdminError = class extends Error {
   constructor(message) {
@@ -637,23 +842,6 @@ function supabaseStaffAdmin(opts) {
       return id.toLowerCase();
     }
   };
-}
-
-// src/audit/canonical.ts
-function canonicalize(value) {
-  if (value === null) return "null";
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new Error("canonicalize: non-finite number");
-    return JSON.stringify(value);
-  }
-  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((v) => v === void 0 ? "null" : canonicalize(v)).join(",")}]`;
-  if (typeof value === "object") {
-    const obj2 = value;
-    const keys = Object.keys(obj2).filter((k) => obj2[k] !== void 0).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalize(obj2[k])}`).join(",")}}`;
-  }
-  throw new Error(`canonicalize: unsupported type ${typeof value}`);
 }
 
 // server/state.ts
@@ -739,7 +927,8 @@ async function loadCouncil(tx, council, opts = {}) {
 }
 async function persistChange(tx, councilId, actorId, before, after, opts = {}) {
   if (after.tamperBackup) throw new StateError("The tamper demonstration does not exist in hosted mode.");
-  if (canonicalize(after.suppliers) !== canonicalize(before.suppliers)) throw new StateError("Suppliers cannot change through this command.");
+  if (!opts.supplierChange && canonicalize(after.suppliers) !== canonicalize(before.suppliers))
+    throw new StateError("Suppliers cannot change through this command.");
   if (!opts.staffChange && canonicalize(after.staff ?? []) !== canonicalize(before.staff ?? []))
     throw new StateError("Staff cannot change through this command.");
   if (after.chain.length < before.chain.length) throw new StateError("The chain cannot shrink.");
@@ -778,6 +967,15 @@ async function persistChange(tx, councilId, actorId, before, after, opts = {}) {
       canonicalize(rs)
     ]);
   }
+  if (opts.supplierChange) {
+    const had = new Map(before.suppliers.map((x) => [x.id, canonicalize(x)]));
+    if (before.suppliers.some((x) => !after.suppliers.some((y) => y.id === x.id))) throw new StateError("A supplier cannot be removed.");
+    for (const x of after.suppliers) {
+      if (!had.has(x.id)) await tx.query(`insert into placement.suppliers (council_id, id, body) values ($1, $2, $3)`, [councilId, x.id, JSON.stringify(x)]);
+      else if (had.get(x.id) !== canonicalize(x))
+        await tx.query(`update placement.suppliers set body = $3 where council_id = $1 and id = $2`, [councilId, x.id, JSON.stringify(x)]);
+    }
+  }
   const was = new Map(before.properties.map((p) => [p.id, canonicalize(p)]));
   const now = new Map(after.properties.map((p) => [p.id, p]));
   for (const [id, p] of now) {
@@ -812,6 +1010,7 @@ function toErrorBody(e) {
   if (e instanceof AuthError) return { status: AUTH_STATUS[e.code], body: { ok: false, code: e.code, message: e.message } };
   if (e instanceof PermissionError) return { status: 403, body: { ok: false, code: "forbidden", message: e.message } };
   if (e instanceof ValidationError) return { status: 422, body: { ok: false, code: "invalid", message: e.message, issues: e.issues } };
+  if (e instanceof FactsChangedError) return { status: 409, body: { ok: false, code: "stale", message: e.message, stale: true } };
   if (e instanceof OccupancyConflictError) return { status: 409, body: { ok: false, code: "taken", message: e.message, conflicts: e.conflicts } };
   if (e instanceof MisconfiguredError)
     return { status: 503, body: { ok: false, code: "misconfigured", message: "The service is not set up correctly. Tell the administrator." } };
@@ -1976,10 +2175,10 @@ function consentSummary(v) {
 }
 function clocksNow(chain, rec) {
   const { now, updates } = currentConsent(chain, rec);
-  const sealed = rec.snapshot.clocks.map((c) => c.key === "bnb-limit" ? limitClockNow(chain, rec, c) : c);
-  if (updates.length === 0 || now.kind !== "record") return sealed;
+  const sealed2 = rec.snapshot.clocks.map((c) => c.key === "bnb-limit" ? limitClockNow(chain, rec, c) : c);
+  if (updates.length === 0 || now.kind !== "record") return sealed2;
   const status = now.consent.status;
-  return sealed.map((c) => {
+  return sealed2.map((c) => {
     if (c.key === "consent-follow-up" && status !== "not_asked") return { ...c, status: "done" };
     if (c.key === "s213aa" && status === "refused")
       return { ...c, status: "done", label: "Consent refused: do not notify the school, GP or health visitor" };
@@ -2126,6 +2325,19 @@ function staffChangeText(change, m, previousRole) {
       return `Reactivated ${who}.`;
   }
 }
+var REFERENCE_KIND_LABEL = {
+  properties: "Property list imported",
+  suppliers: "Supplier list imported",
+  policy: "Policy version published",
+  subsidy: "Subsidy table loaded"
+};
+function referenceChangeText(b) {
+  const ids = (label, xs) => xs && xs.length ? ` ${label}: ${xs.slice(0, 20).join(", ")}${xs.length > 20 ? ` and ${xs.length - 20} more` : ""}.` : "";
+  const file = b.fileSha256 ? ` File fingerprint ${b.fileSha256.slice(0, 16)}.` : "";
+  if (b.kind === "policy" || b.kind === "subsidy")
+    return `${REFERENCE_KIND_LABEL[b.kind]}: version ${b.version}${b.previousVersion ? ` (replacing ${b.previousVersion})` : ""}. ${(b.changes ?? []).join("; ")}.${file}`;
+  return `${REFERENCE_KIND_LABEL[b.kind]}${b.mode === "replace" ? " (replacing the whole list)" : ""}: ${b.summary}${ids("Added", b.added)}${ids("Changed", b.changed)}${ids("Removed", b.removed)}${file}`;
+}
 function describeEvent(e) {
   const b = e.event;
   switch (b.type) {
@@ -2167,6 +2379,8 @@ function describeEvent(e) {
       return `Task cancelled: ${b.title}. Reason: \u201C${b.reason}\u201D`;
     case "staff_changed":
       return staffChangeText(b.change, b.member, b.previousRole);
+    case "reference_data_changed":
+      return referenceChangeText(b);
     case "notice_address_released":
       return `The officer chose to include the new address in the draft ${b.notice === "s208" ? "notice to the receiving council" : "notifications to school, GP and health visitor"}, although the household has a safeguarding flag. Reason: ${quoted(b.reason)}`;
     case "records_exported":
@@ -3962,63 +4176,42 @@ function parsePropertiesCsv(text, nowIso, confirmedBy) {
   });
   return { properties, errors: errors2, warnings };
 }
-
-// src/engine/inventory.ts
-function applyImport(current, incoming, mode) {
-  const ids = new Set(incoming.map((p) => p.id));
-  const had = new Set(current.map((p) => p.id));
-  const next = mode === "replace" ? incoming : [...current.filter((p) => !ids.has(p.id)), ...incoming];
-  return {
-    next,
-    added: incoming.filter((p) => !had.has(p.id)).map((p) => p.id),
-    updated: incoming.filter((p) => had.has(p.id)).map((p) => p.id),
-    removed: mode === "replace" ? current.filter((p) => !ids.has(p.id)).map((p) => p.id) : []
-  };
-}
-var count = (n, p) => `${n} ${unitNoun(p, n)}`;
-function validateInventoryChange(current, change, occupancy, today) {
-  const issues = [];
-  const live2 = occupancy.filter((o) => o.kind !== "past" && (o.to === null || o.to > today));
-  const nextById = new Map(change.next.map((p) => [p.id, p]));
-  for (const before of current) {
-    const periods = live2.filter((o) => o.propertyId === before.id);
-    if (periods.length === 0) continue;
-    const after = nextById.get(before.id);
-    const first = periods.map((o) => o.from > today ? o.from : today).sort()[0];
-    if (!after) {
-      issues.push({
-        path: "csv",
-        severity: "error",
-        message: `${before.label} (${before.id}) is not in the file, but ${count(periods.length, before)} ${periods.length === 1 ? "is" : "are"} held, booked or lived in from ${formatDate(first)}. Keep it in the file, or end those placements first.`
-      });
-      continue;
-    }
-    const units = unitsOf(after);
-    if (units < unitsOf(before)) {
-      const over = capacityFor(live2, before.id, units + 1, today, null);
-      if (over.full)
-        issues.push({
-          path: "csv",
-          severity: "error",
-          message: `${before.label} (${before.id}): the file gives ${count(units, before)}, but ${count(over.peak, before)} ${over.peak === 1 ? "is" : "are"} held, booked or lived in on ${formatDate(over.fullRanges[0].from)}. Keep at least ${over.peak}, or end those placements first.`
-        });
-    }
-    const ends = periods.map((o) => o.to);
-    const lastEnd = ends.includes(null) ? null : ends.sort().reverse()[0];
-    if (after.availableUntil && (lastEnd === null || after.availableUntil < lastEnd) && after.availableUntil !== before.availableUntil)
-      issues.push({
-        path: "csv",
-        severity: "warning",
-        message: `${before.label} (${before.id}): availability would end on ${formatDate(after.availableUntil)}, before a placement there ends. The officer gets a task to arrange the move or agree an extension.`
-      });
-    if (after.availableFrom > before.availableFrom && after.availableFrom > first)
-      issues.push({
-        path: "csv",
-        severity: "warning",
-        message: `${before.label} (${before.id}): availability would start on ${formatDate(after.availableFrom)}, after a placement there has started or is due to start (${formatDate(first)}). Check the date with the supplier.`
-      });
-  }
-  return issues;
+var SUPPLIER_COLUMNS = ["id", "name", "approved"];
+var MAX_SUPPLIER_ROWS = 500;
+function parseSuppliersCsv(text) {
+  const none = (msg) => ({ suppliers: [], errors: [msg], warnings: [] });
+  if (text.length > 2e5)
+    return none(`The file is too large (${Math.round(text.length / 1e3)} KB). Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`);
+  if (/[\u0000-\u0008\u000E-\u001F]/.test(text) || text.startsWith("PK") || text.startsWith("%PDF"))
+    return none("This does not look like a CSV file. Save the spreadsheet as CSV (comma separated values) and try again.");
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return none("The file needs a header row and at least one supplier.");
+  if (lines.length - 1 > MAX_SUPPLIER_ROWS) return none(`The file has ${lines.length - 1} rows. Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`);
+  const header = splitCsvLine(lines[0].replace(/^﻿/, "")).map((h) => h.toLowerCase());
+  const missing = SUPPLIER_COLUMNS.filter((c) => !header.includes(c));
+  if (missing.length) return none(`Missing columns: ${missing.join(", ")}.`);
+  const suppliers = [];
+  const errors2 = [];
+  const unknown = header.filter((h) => h && !SUPPLIER_COLUMNS.includes(h));
+  const warnings = unknown.length ? [`Columns not used: ${unknown.join(", ")}.`] : [];
+  const seen = /* @__PURE__ */ new Map();
+  lines.slice(1).forEach((line, idx) => {
+    const cells = splitCsvLine(line);
+    const get = (c) => (cells[header.indexOf(c)] ?? "").trim();
+    const rowNo = idx + 2;
+    const problems = [];
+    const id = get("id");
+    const name = get("name");
+    const approved = get("approved").toLowerCase();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/.test(id)) problems.push(`id must be letters, digits, dots, dashes or underscores, at most 40 (it says "${id}")`);
+    else if (seen.has(id)) problems.push(`id ${id} is also on row ${seen.get(id)}`);
+    if (name.length < 2 || name.length > 200) problems.push("name must be 2 to 200 characters");
+    if (!["yes", "no"].includes(approved)) problems.push(`approved must be yes or no (it says "${get("approved")}")`);
+    if (id) seen.set(id, seen.get(id) ?? rowNo);
+    if (problems.length) errors2.push(`Row ${rowNo}${id ? ` (${id})` : ""}: ${problems.join("; ")}.`);
+    else suppliers.push({ id, name, approved: approved === "yes" });
+  });
+  return { suppliers, errors: errors2, warnings };
 }
 
 // src/data/staff.ts
@@ -4415,7 +4608,22 @@ async function cmdPublishRuleset(d, ctx, draft, equalityNote) {
     throw new ValidationError([
       { path: "subsidy", severity: "error", message: "The subsidy table changes only by importing it, with its source: it cannot be edited here." }
     ]);
-  return publishVersion(d, ctx, draft, equalityNote);
+  return sealPolicy(ctx, activeRulesetOf(d), await publishVersion(d, ctx, draft, equalityNote), "policy");
+}
+async function sealPolicy(ctx, before, r, kind, fileSha256) {
+  if (!ctx.hosted) return r;
+  const changes = rulesetChanges(before, r.ruleset);
+  const sealed2 = await appendEvent(r.data, ctx, null, {
+    type: "reference_data_changed",
+    kind,
+    summary: `Version ${r.ruleset.version} replaces ${before.version}.`,
+    version: r.ruleset.version,
+    previousVersion: before.version,
+    rulesetHash: r.ruleset.hash,
+    changes,
+    ...fileSha256 ? { fileSha256 } : {}
+  });
+  return { data: sealed2.data, ruleset: r.ruleset };
 }
 async function cmdPublishSubsidyTable(d, ctx, input) {
   assertCan(ctx.user, "publish_policy");
@@ -4435,7 +4643,7 @@ async function cmdPublishSubsidyTable(d, ctx, input) {
       source: `Official DWP January 2011 LHA rates: ${citation} (dated ${input.sourceDate}), loaded on ${ctx.today} by ${ctx.user.name}.`
     }
   };
-  return publishVersion(d, ctx, draft, input.equalityNote ?? "");
+  return sealPolicy(ctx, active, await publishVersion(d, ctx, draft, input.equalityNote ?? ""), "subsidy", await sha256Hex(input.csv ?? ""));
 }
 function cmdReplaceProperties(d, ctx, props, mode, fileWarnings = []) {
   assertCan(ctx.user, "edit_properties");
@@ -4470,6 +4678,90 @@ function cmdImportProperties(d, ctx, input) {
   if (r.errors.length) throw new ValidationError(r.errors.map((message) => ({ path: "csv", severity: "error", message })));
   return cmdReplaceProperties(d, ctx, r.properties, input.mode, r.warnings);
 }
+async function sealed(p) {
+  return { ...p, previewSha256: await sha256Hex(canonicalize(previewBody(p))) };
+}
+async function cmdPreviewPropertyImport(d, ctx, input) {
+  assertCan(ctx.user, "edit_properties");
+  if (input.mode !== "add" && input.mode !== "replace")
+    throw new ValidationError([{ path: "csv", severity: "error", message: "Choose whether to add or replace." }]);
+  const text = input.text ?? "";
+  const r = parsePropertiesCsv(text, ctx.now, `${ctx.user.name} (import)`);
+  return sealed(
+    propertyImportPreview({
+      current: d.properties,
+      incoming: r.properties,
+      mode: input.mode,
+      rowErrors: r.errors,
+      rowWarnings: r.warnings,
+      occupancy: occupancyNow(d, ctx.now),
+      today: ctx.today,
+      suppliers: d.suppliers,
+      fileSha256: await sha256Hex(text),
+      rows: Math.max(0, text.split(/\r?\n/).filter((l) => l.trim()).length - 1)
+    })
+  );
+}
+function confirmMatches(now, previewSha256) {
+  if (!previewSha256 || !/^[0-9a-f]{64}$/.test(previewSha256))
+    throw new ValidationError([{ path: "csv", severity: "error", message: "Preview the import first, then confirm what the preview showed." }]);
+  if (now.previewSha256 !== previewSha256)
+    throw new FactsChangedError(
+      `Nothing was imported: the data changed after your preview (now: ${previewSummary(now)}${now.refused.length ? ` ${now.refused.length} problem${now.refused.length === 1 ? "" : "s"}.` : ""}). Preview the file again and check what it would do.`
+    );
+  if (now.refused.length) throw new ValidationError(now.refused.map((message) => ({ path: "csv", severity: "error", message })));
+}
+async function cmdApplyPropertyImport(d, ctx, input) {
+  const preview = await cmdPreviewPropertyImport(d, ctx, input);
+  confirmMatches(preview, input.previewSha256);
+  const applied = cmdImportProperties(d, ctx, input);
+  const record = await appendEvent(applied.data, ctx, null, {
+    type: "reference_data_changed",
+    kind: "properties",
+    summary: previewSummary(preview),
+    fileSha256: preview.fileSha256,
+    mode: input.mode,
+    added: preview.added.map((x) => x.id),
+    changed: preview.changed.map((x) => x.id),
+    removed: preview.removed.map((x) => x.id),
+    unchanged: preview.unchanged.length
+  });
+  return { data: record.data, preview, record: record.record };
+}
+async function cmdPreviewSupplierImport(d, ctx, input) {
+  assertCan(ctx.user, "edit_properties");
+  const text = input.text ?? "";
+  const r = parseSuppliersCsv(text);
+  return sealed(
+    supplierImportPreview({
+      current: d.suppliers,
+      incoming: r.suppliers,
+      rowErrors: r.errors,
+      rowWarnings: r.warnings,
+      properties: d.properties,
+      fileSha256: await sha256Hex(text),
+      rows: Math.max(0, text.split(/\r?\n/).filter((l) => l.trim()).length - 1)
+    })
+  );
+}
+async function cmdApplySupplierImport(d, ctx, input) {
+  const preview = await cmdPreviewSupplierImport(d, ctx, input);
+  confirmMatches(preview, input.previewSha256);
+  const incoming = parseSuppliersCsv(input.text).suppliers;
+  const ids = new Set(incoming.map((x) => x.id));
+  const suppliers = [...d.suppliers.filter((x) => !ids.has(x.id)), ...incoming].sort((a, b) => a.id.localeCompare(b.id));
+  const record = await appendEvent({ ...d, suppliers }, ctx, null, {
+    type: "reference_data_changed",
+    kind: "suppliers",
+    summary: previewSummary(preview),
+    fileSha256: preview.fileSha256,
+    mode: "add",
+    added: preview.added.map((x) => x.id),
+    changed: preview.changed.map((x) => x.id),
+    unchanged: preview.unchanged.length
+  });
+  return { data: record.data, preview, record: record.record };
+}
 function cmdConfirmAvailability(d, ctx, propertyId) {
   assertCan(ctx.user, "confirm_availability");
   if (!d.properties.some((p) => p.id === propertyId)) throw new Error("Property not found.");
@@ -4499,14 +4791,14 @@ async function cmdExport(d, ctx, req) {
   assertCan(ctx.user, "export_records");
   if (req.format === "placements_csv") {
     const { text, rows } = placementsCsv(d.chain, ctx.now);
-    const sealed2 = await appendEvent(d, ctx, null, {
+    const sealed3 = await appendEvent(d, ctx, null, {
       type: "records_exported",
       format: req.format,
       delivery: req.delivery,
       contentSha256: await sha256Hex(text),
       records: rows
     });
-    return { ...sealed2, content: text, fileName: exportFileName(req.format, null, ctx.now) };
+    return { ...sealed3, content: text, fileName: exportFileName(req.format, null, ctx.now) };
   }
   const rec = decisionAt(d, req.seq);
   let content = null;
@@ -4518,8 +4810,8 @@ async function cmdExport(d, ctx, req) {
     content = req.format === "decision_json" ? decisionJson(rec) : caseNoteText(d.chain, rec, ctx.now);
     hash = await sha256Hex(content);
   }
-  const sealed = await appendEvent(d, ctx, { rec }, { type: "records_exported", format: req.format, delivery: req.delivery, contentSha256: hash });
-  return { ...sealed, content, fileName: exportFileName(req.format, rec, ctx.now) };
+  const sealed2 = await appendEvent(d, ctx, { rec }, { type: "records_exported", format: req.format, delivery: req.delivery, contentSha256: hash });
+  return { ...sealed2, content, fileName: exportFileName(req.format, rec, ctx.now) };
 }
 
 // server/routes.ts
@@ -4531,6 +4823,7 @@ var str = (v, name, max = 1e4) => typeof v === "string" && v.length <= max ? v :
 var int = (v, name) => Number.isInteger(v) && v > 0 && v < 2 ** 31 ? v : bad(`${name} must be a record number.`);
 var optInt = (v, name) => v === void 0 || v === null ? void 0 : int(v, name);
 var strings = (v, name, max = 500) => Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length <= 200) ? v : bad(`${name} must be a list of ids.`);
+var importMode = (input) => input.mode === "replace" ? "replace" : input.mode === "add" ? "add" : bad("mode must be add or replace.");
 var role2 = (v) => typeof v === "string" && ROLES.includes(v) ? v : bad("Choose a role from the list.");
 function reviewLog(v) {
   const r = obj(v, "review");
@@ -4712,16 +5005,46 @@ var ROUTES = {
       return { data: r.data, result: { version: r.ruleset.version } };
     }
   },
+  /** What a property import would do, worked out on the council's data now. Changes nothing, so it takes no lock. */
+  "import-preview": {
+    method: "POST",
+    permission: "edit_properties",
+    write: false,
+    run: async (rc, input) => ({
+      result: await cmdPreviewPropertyImport(rc.data, rc.ctx, { text: str(input.text, "text", 3e6), mode: importMode(input) })
+    })
+  },
+  /** Apply exactly what was previewed (worked out again under the lock), and seal it. */
   "import-properties": {
     method: "POST",
     permission: "edit_properties",
     write: true,
     run: async (rc, input) => {
-      const { data, ...summary } = cmdImportProperties(rc.data, rc.ctx, {
+      const r = await cmdApplyPropertyImport(rc.data, rc.ctx, {
         text: str(input.text, "text", 3e6),
-        mode: input.mode === "replace" ? "replace" : input.mode === "add" ? "add" : bad("mode must be add or replace.")
+        mode: importMode(input),
+        previewSha256: str(input.previewSha256 ?? "", "previewSha256", 64)
       });
-      return { data, result: summary };
+      return { data: r.data, result: { preview: r.preview, seq: r.record.seq } };
+    }
+  },
+  "supplier-preview": {
+    method: "POST",
+    permission: "edit_properties",
+    write: false,
+    run: async (rc, input) => ({ result: await cmdPreviewSupplierImport(rc.data, rc.ctx, { text: str(input.text, "text", 2e5) }) })
+  },
+  "import-suppliers": {
+    method: "POST",
+    permission: "edit_properties",
+    write: true,
+    supplierChange: true,
+    run: async (rc, input) => {
+      const r = await cmdApplySupplierImport(rc.data, rc.ctx, {
+        text: str(input.text, "text", 2e5),
+        previewSha256: str(input.previewSha256 ?? "", "previewSha256", 64)
+      });
+      return { data: r.data, result: { preview: r.preview, seq: r.record.seq } };
     }
   },
   "confirm-availability": {
@@ -4804,8 +5127,8 @@ var ROUTES = {
         rc.me.userId
       ]);
       const data = await withStaff(rc);
-      const sealed = await cmdRecordStaffChange(data, rc.ctx, { change: "invited", member: { userId, name, role: r, team } });
-      return { data: sealed.data, result: { userId, seq: sealed.record.seq } };
+      const sealed2 = await cmdRecordStaffChange(data, rc.ctx, { change: "invited", member: { userId, name, role: r, team } });
+      return { data: sealed2.data, result: { userId, seq: sealed2.record.seq } };
     }
   },
   "staff-update": {
@@ -5485,7 +5808,7 @@ async function handleApi(req, deps) {
       const rc = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory };
       const result = await route.run(rc, input);
       if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } };
-      await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange });
+      await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange, supplierChange: route.supplierChange });
       const revision = council.revision + 1;
       return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } };
     });
