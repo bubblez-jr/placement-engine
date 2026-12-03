@@ -1,7 +1,7 @@
 import { bedroomNeed } from './bedrooms'
 import { costPlacement, subsidyProvenance } from './cost'
 import { runGates } from './gates'
-import { effectiveWeights, locationTier, rescore, scoreCandidate, TIER_LABEL } from './scoring'
+import { effectiveWeights, locationTier, rescore, scoreCandidate } from './scoring'
 import { buildExplanation } from './explain'
 import { validateHousehold, ValidationError, type ValidationContext } from './validate'
 import { journeyPlanningDate, journeyProvenance } from './journeys'
@@ -134,7 +134,7 @@ export async function runSearch(input: SearchInput): Promise<SearchResult> {
   }
 
   for (const c of candidates) {
-    if (c.tier === 4) c.cost.risks.push(`Out of area (${TIER_LABEL[4].toLowerCase()}): record why nothing nearer was suitable.`)
+    if (c.tier === 4) c.cost.risks.push('Out of area: record why nothing nearer was suitable.')
   }
 
   const eligible = candidates.filter(c => c.eligible)

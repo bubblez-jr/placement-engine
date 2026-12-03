@@ -72,6 +72,22 @@ function warn(code: GateCheck['code'], message: string, legalBasis: string): Gat
   return { code, passed: false, severity: 'warn', message, legalBasis }
 }
 
+/** What kind of shared accommodation a property is, in the words of its unit type. */
+export function sharedKind(p: Pick<Property, 'unitType'>): string {
+  switch (p.unitType) {
+    case 'bnb':
+      return 'B&B'
+    case 'annex_shared':
+      return 'shared annex'
+    case 'council_hostel':
+      return 'council hostel, not self-contained'
+    case 'psl':
+      return 'private sector lease, not self-contained'
+    case 'self_contained_nightly':
+      return 'nightly-paid unit marked not self-contained'
+  }
+}
+
 export function sharedFacilities(p: Property): boolean {
   return !p.selfContained || p.unitType === 'bnb' || p.unitType === 'annex_shared'
 }
@@ -239,7 +255,7 @@ export function runGates(
       block(
         'SHARED_FACILITIES_FAMILY',
         false,
-        `Shared facilities (${p.unitType === 'bnb' ? 'B&B' : 'shared annex'}): unsuitable for a family unless nothing else is available, and then for no more than ${rs.bnbFamilyLimitWeeks} weeks`,
+        `Shared facilities (${sharedKind(p)}): unsuitable for a family unless nothing else is available, and then for no more than ${rs.bnbFamilyLimitWeeks} weeks`,
         LAW.bnb2003,
       ),
     )

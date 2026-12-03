@@ -959,6 +959,20 @@ function block(code, passed, message, legalBasis) {
 function warn(code, message, legalBasis) {
   return { code, passed: false, severity: "warn", message, legalBasis };
 }
+function sharedKind(p) {
+  switch (p.unitType) {
+    case "bnb":
+      return "B&B";
+    case "annex_shared":
+      return "shared annex";
+    case "council_hostel":
+      return "council hostel, not self-contained";
+    case "psl":
+      return "private sector lease, not self-contained";
+    case "self_contained_nightly":
+      return "nightly-paid unit marked not self-contained";
+  }
+}
 function sharedFacilities(p) {
   return !p.selfContained || p.unitType === "bnb" || p.unitType === "annex_shared";
 }
@@ -1094,7 +1108,7 @@ function runGates(h, p, supplier, rs, bedroomsNeeded, now, occupied = []) {
       block(
         "SHARED_FACILITIES_FAMILY",
         false,
-        `Shared facilities (${p.unitType === "bnb" ? "B&B" : "shared annex"}): unsuitable for a family unless nothing else is available, and then for no more than ${rs.bnbFamilyLimitWeeks} weeks`,
+        `Shared facilities (${sharedKind(p)}): unsuitable for a family unless nothing else is available, and then for no more than ${rs.bnbFamilyLimitWeeks} weeks`,
         LAW.bnb2003
       )
     );
@@ -1200,7 +1214,7 @@ function validateConsent(input, h) {
   const error = (path, message) => issues.push({ path, message, severity: "error" });
   const status = input?.status;
   if (status !== "given" && status !== "refused" && status !== "not_asked") {
-    error("consent-status", "Record whether a parent consents to the council telling the children\u2019s school, GP and health visitor.");
+    error("consent-status", "Record whether an adult in the household consents to the council telling the children\u2019s school, GP and health visitor.");
     return issues;
   }
   if (status === "not_asked") {
@@ -1726,7 +1740,7 @@ function caseTasks(c, now) {
       ...at,
       id: `consent:${c.seq}`,
       kind: "consent",
-      title: "Ask a parent for consent to notify the school, GP and health visitor",
+      title: "Ask an adult in the household for consent to notify the school, GP and health visitor",
       basis: "Council practice: ask within 7 days so the s213AA notice can still go within 14 days",
       owner: c.decider,
       due: endOfDay(addDays(p.startDate, 7)),
@@ -2923,7 +2937,7 @@ async function runSearch(input) {
     }
   }
   for (const c of candidates) {
-    if (c.tier === 4) c.cost.risks.push(`Out of area (${TIER_LABEL[4].toLowerCase()}): record why nothing nearer was suitable.`);
+    if (c.tier === 4) c.cost.risks.push("Out of area: record why nothing nearer was suitable.");
   }
   const eligible = candidates.filter((c) => c.eligible);
   const ranked = [...eligible].sort((a, b) => b.score - a.score || a.cost.publicPerNight - b.cost.publicPerNight || a.label.localeCompare(b.label));
@@ -3370,6 +3384,20 @@ function parseHouseholdImport(text) {
   return out;
 }
 
+// src/audit/labels.ts
+var SYNTHETIC_NOTE = { demo: "SYNTHETIC DEMO DATA. Not a real household.", hosted: "SYNTHETIC TRIAL DATA. Not a real household." };
+var SYNTHETIC_DECISION_NOTE = {
+  demo: "SYNTHETIC DEMO DATA. Not a real household or property.",
+  hosted: "SYNTHETIC TRIAL DATA. Not a real household or property."
+};
+function isSyntheticRecord(r) {
+  return r.snapshot.notes.some((n) => n.startsWith("SYNTHETIC"));
+}
+function dataLabel(r) {
+  if (!isSyntheticRecord(r)) return null;
+  return r.snapshot.notes.some((n) => n.startsWith("SYNTHETIC TRIAL")) ? "SYNTHETIC TRIAL DATA: an invented household and property, entered while the council tries the service. Not a real case." : "SYNTHETIC DEMO DATA: an invented household and property. Not a real case.";
+}
+
 // src/audit/provenance.ts
 function journeyView(s) {
   const p = s.travelProvider;
@@ -3412,10 +3440,6 @@ function subsidyOfSearch(s, ruleset) {
 }
 
 // src/audit/exports.ts
-var SYNTHETIC_LINE = "SYNTHETIC DEMO DATA: an invented household and property. Not a real case.";
-function isSynthetic(r) {
-  return r.snapshot.notes.some((n) => n.startsWith("SYNTHETIC"));
-}
 function decisionJson(r) {
   return JSON.stringify({ seq: r.seq, prevHash: r.prevHash, rowHash: r.rowHash, snapshot: r.snapshot }, null, 2);
 }
@@ -3443,7 +3467,8 @@ function caseNoteText(chain, r, now) {
   const lines = [];
   lines.push(`PLACEMENT DECISION: CASE ${s.search.household.caseRef}`);
   lines.push(`Placement Engine record #${r.seq}, sealed ${formatDateTime(s.frozenAt)}. Seal ${r.rowHash}`);
-  if (isSynthetic(r)) lines.push(SYNTHETIC_LINE);
+  const label = dataLabel(r);
+  if (label) lines.push(label);
   lines.push("");
   lines.push(`Outcome: ${OUTCOME[d.outcome]}.`);
   lines.push(`Decided by: ${by.name}, ${by.roleLabel}, ${formatDateTime(d.decidedAt)}${by.signedIn ? "" : " (name typed under the earlier version)"}.`);
@@ -3516,7 +3541,7 @@ function placementsCsv(chain, now) {
       p.sixWeekRule ? "yes" : "no",
       journeyView(s.search).outcome,
       subsidyOfSearch(s.search, s.ruleset).status,
-      isSynthetic(r) ? "yes" : "no",
+      isSyntheticRecord(r) ? "yes" : "no",
       p.unitReference ?? "",
       p.transferFrom?.seq ?? "",
       p.transferredTo?.seq ?? "",
@@ -4017,10 +4042,11 @@ function activeRulesetOf(d) {
 }
 
 // src/store/commands.ts
-var SYNTHETIC = "SYNTHETIC DEMO DATA. Not a real household.";
-var SYNTHETIC_DECISION = "SYNTHETIC DEMO DATA. Not a real household or property.";
+var SYNTHETIC = "synthetic";
+var SYNTHETIC_DECISION = "synthetic-decision";
 function notesFor(ctx, notes) {
-  const labelled = ctx.liveData ? notes.filter((n) => n !== SYNTHETIC && n !== SYNTHETIC_DECISION) : notes;
+  const mode = ctx.hosted ? "hosted" : "demo";
+  const labelled = notes.filter((n) => !(ctx.liveData && (n === SYNTHETIC || n === SYNTHETIC_DECISION))).map((n) => n === SYNTHETIC ? SYNTHETIC_NOTE[mode] : n === SYNTHETIC_DECISION ? SYNTHETIC_DECISION_NOTE[mode] : n);
   return ctx.seeded ? [...labelled, `${SEEDED_NOTE}: synthetic, sealed when the demo data was loaded, through the same commands as live use.`] : labelled;
 }
 function placementOwners(d) {
@@ -5454,7 +5480,7 @@ async function handleApi(req, deps) {
         return { status: 200, payload: { ok: true, state: stateView(council, council.revision, data2) } };
       }
       const now = deps.now().toISOString();
-      const ctx = { user, now, today: ukDate(now), liveData: !council.synthetic || void 0 };
+      const ctx = { user, now, today: ukDate(now), liveData: !council.synthetic || void 0, hosted: true };
       const data = await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) });
       const rc = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory };
       const result = await route.run(rc, input);

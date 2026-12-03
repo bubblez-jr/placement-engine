@@ -1,6 +1,7 @@
 import { Document, Page, pdf, StyleSheet, Text, View } from '@react-pdf/renderer'
 import type { ChainRecord, DecisionRecord } from '../audit/chain'
 import { deadlinesNow } from '../audit/notices'
+import { dataLabel, DECISION_SUPPORT, signInLabel, type RecordMode } from '../audit/labels'
 import { consentAtDecision, consentSummary, currentConsent, deciderOf, linkedStoryOf, statusLine, storyOf, termsRows } from '../audit/records'
 import { ACCESS_QUESTIONS, effectiveAccessNeeds, needSentence, subjectLabel } from '../engine/access'
 import { formatDate, formatDateTime } from '../engine/dates'
@@ -37,7 +38,7 @@ function KV({ k, v }: { k: string; v: string }) {
   )
 }
 
-function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; now: string }) {
+function AuditDoc({ r, chain, now, mode }: { r: DecisionRecord; chain: ChainRecord[]; now: string; mode: RecordMode }) {
   const { search: s, decision: d, ruleset: rs, properties } = r.snapshot
   const clocks = deadlinesNow(chain, r, now)
   const by = deciderOf(r.snapshot)
@@ -69,7 +70,7 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
         <Text>
           Case {s.household.caseRef} · sealed {formatDateTime(r.snapshot.frozenAt)}
         </Text>
-        <Text style={st.banner}>SYNTHETIC DEMO DATA: invented household and properties. Decision support only: the officer named below made the decision.</Text>
+        <Text style={st.banner}>{[dataLabel(r), DECISION_SUPPORT].filter(Boolean).join(' ')}</Text>
 
         <Text style={st.h2}>1. Decision</Text>
         <KV
@@ -80,7 +81,7 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
         <KV k="Starts" v={chosen ? formatDate(d.startDate) : '—'} />
         <KV
           k="Decided by"
-          v={`${by.name}, ${by.roleLabel}, ${formatDateTime(d.decidedAt)}. ${by.signedIn ? 'From the signed-in session (demo sign-in, no password).' : 'Name typed on the form under the earlier version, before sign-in.'}`}
+          v={`${by.name}, ${by.roleLabel}, ${formatDateTime(d.decidedAt)}. ${by.signedIn ? signInLabel(mode) : 'Name typed on the form under the earlier version, before sign-in.'}`}
         />
         {consentAtDecision(r.snapshot).kind !== 'not_applicable' && (
           <KV
@@ -265,6 +266,6 @@ function AuditDoc({ r, chain, now }: { r: DecisionRecord; chain: ChainRecord[]; 
 }
 
 /** `now` is when the PDF is produced: it only labels the status line, never a sealed fact. */
-export async function renderAuditPdf(r: DecisionRecord, chain: ChainRecord[], now: string): Promise<Blob> {
-  return pdf(<AuditDoc r={r} chain={chain} now={now} />).toBlob()
+export async function renderAuditPdf(r: DecisionRecord, chain: ChainRecord[], now: string, mode: RecordMode = 'demo'): Promise<Blob> {
+  return pdf(<AuditDoc r={r} chain={chain} now={now} mode={mode} />).toBlob()
 }

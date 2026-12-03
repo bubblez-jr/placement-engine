@@ -1,3 +1,4 @@
+import { dataLabel, isSyntheticRecord } from './labels'
 import { formatDate, formatDateTime } from '../engine/dates'
 import { STATE_LABEL } from '../engine/placement'
 import type { ExportFormat } from '../engine/types'
@@ -19,12 +20,6 @@ import {
 // What leaves the system, built from sealed records only. The store builds
 // these inside the export command, so every export is recorded with a
 // fingerprint of exactly what was exported (docs/INTEGRATION.md).
-
-const SYNTHETIC_LINE = 'SYNTHETIC DEMO DATA: an invented household and property. Not a real case.'
-
-function isSynthetic(r: ChainRecord): boolean {
-  return r.snapshot.notes.some(n => n.startsWith('SYNTHETIC'))
-}
 
 /** The sealed decision record exactly as held, with its seal: the format other systems can verify. */
 export function decisionJson(r: DecisionRecord): string {
@@ -58,7 +53,8 @@ export function caseNoteText(chain: ChainRecord[], r: DecisionRecord, now: strin
   const lines: string[] = []
   lines.push(`PLACEMENT DECISION: CASE ${s.search.household.caseRef}`)
   lines.push(`Placement Engine record #${r.seq}, sealed ${formatDateTime(s.frozenAt)}. Seal ${r.rowHash}`)
-  if (isSynthetic(r)) lines.push(SYNTHETIC_LINE)
+  const label = dataLabel(r)
+  if (label) lines.push(label)
   lines.push('')
   lines.push(`Outcome: ${OUTCOME[d.outcome]}.`)
   lines.push(`Decided by: ${by.name}, ${by.roleLabel}, ${formatDateTime(d.decidedAt)}${by.signedIn ? '' : ' (name typed under the earlier version)'}.`)
@@ -136,7 +132,7 @@ export function placementsCsv(chain: ChainRecord[], now: string): { text: string
       p.sixWeekRule ? 'yes' : 'no',
       journeyView(s.search).outcome,
       subsidyOfSearch(s.search, s.ruleset).status,
-      isSynthetic(r) ? 'yes' : 'no',
+      isSyntheticRecord(r) ? 'yes' : 'no',
       p.unitReference ?? '',
       p.transferFrom?.seq ?? '',
       p.transferredTo?.seq ?? '',

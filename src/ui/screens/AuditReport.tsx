@@ -25,6 +25,8 @@ import { Icon } from '../icons'
 import { journeyView, subsidyOfSearch } from '../../audit/provenance'
 import { exportFileName } from '../../audit/exports'
 import { deadlinesNow } from '../../audit/notices'
+import { dataLabel, DECISION_SUPPORT, signInLabel } from '../../audit/labels'
+import { IS_HOSTED } from '../../build'
 import { ExportStatus, useExporter } from '../exports'
 import { JourneyTag, placeSourceText, SubsidyChip } from '../provenance'
 
@@ -61,7 +63,7 @@ export function AuditReport({ seq }: { seq: number }) {
       r!.seq,
       async () => {
         const { renderAuditPdf } = await import('../../pdf/AuditPdf')
-        return renderAuditPdf(r!, data.chain, new Date().toISOString())
+        return renderAuditPdf(r!, data.chain, new Date().toISOString(), IS_HOSTED ? 'hosted' : 'demo')
       },
       exportFileName('audit_pdf', r!, new Date().toISOString()),
     )
@@ -122,9 +124,7 @@ export function AuditReport({ seq }: { seq: number }) {
                 ? `Seal intact: this record matches its hash and links to the records before it (${check!.checked} checked).`
                 : `Seal broken: ${check!.reason}. This record cannot be relied on.`}
           </div>
-          <p className="text-sm text-muted">
-            SYNTHETIC DEMO DATA. Invented household and properties. Decision support only: the officer named below made the decision.
-          </p>
+          <p className="text-sm text-muted">{[dataLabel(r), DECISION_SUPPORT].filter(Boolean).join(' ')}</p>
         </header>
 
         <h2>1. Decision</h2>
@@ -153,9 +153,7 @@ export function AuditReport({ seq }: { seq: number }) {
               <td>
                 {by.name}, {by.roleLabel}, {formatDateTime(d.decidedAt)}
                 <div className="text-xs text-muted">
-                  {by.signedIn
-                    ? 'From the signed-in session (demo sign-in, no password).'
-                    : 'Name typed on the form under the earlier version, before sign-in.'}
+                  {by.signedIn ? signInLabel(IS_HOSTED ? 'hosted' : 'demo') : 'Name typed on the form under the earlier version, before sign-in.'}
                 </div>
               </td>
             </tr>

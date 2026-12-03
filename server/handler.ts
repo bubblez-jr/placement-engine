@@ -171,7 +171,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       }
 
       const now = deps.now().toISOString()
-      const ctx: CommandCtx = { user, now, today: ukDate(now), liveData: !council.synthetic || undefined }
+      const ctx: CommandCtx = { user, now, today: ukDate(now), liveData: !council.synthetic || undefined, hosted: true }
       const data = await loadCouncil(tx, council, { searchIds: route.searchIds?.(input) })
       const rc: RouteCtx = { tx, council, me, ctx, data, travel: deps.travel, staffAdmin: deps.staffAdmin, newSearchId: deps.newSearchId ?? searchIdFactory }
       const result = await route.run(rc, input)

@@ -457,9 +457,9 @@ On the decision screen:
 
 **What the product does.** Every property gets a location tier: **1** in the council's own district; **2** in a named neighbouring district (the demo council lists five); **3** further away but within 90 minutes by public transport of the household's last settled area; **4** anything else ("out of area"). Tier scores 1, 0.75, 0.35 and 0, weighted 18 of 100. Out of area is **not** excluded. Choosing a tier 4 property needs a manager's approval (item 6.1). An out-of-area property also carries this note:
 
-> Out of area (out of area): record why nothing nearer was suitable.
+> Out of area: record why nothing nearer was suitable.
 
-(The words "out of area" appear twice in the product as written.) Tier labels shown: "In the borough", "Neighbouring borough", "Further away, within reach", "Out of area". A placement outside the district also gets the s208 notice (item 9.1) and this caveat:
+(Until this version it read "Out of area (out of area): …".) Tier labels shown: "In the borough", "Neighbouring borough", "Further away, within reach", "Out of area". A placement outside the district also gets the s208 notice (item 9.1) and this caveat:
 
 > Outside the borough (⟨district⟩): notify ⟨district⟩ within 14 days (Housing Act 1996 s208).
 
@@ -644,9 +644,9 @@ Prompt: "Reviews look at reasons, not scores. Say what you knew and why it outwe
 
 > Shared facilities (B&B): unsuitable for a family unless nothing else is available, and then for no more than 6 weeks
 >
-> Shared facilities (shared annex): unsuitable for a family unless nothing else is available, and then for no more than 6 weeks
+> Shared facilities (council hostel, not self-contained): unsuitable for a family unless nothing else is available, and then for no more than 6 weeks
 
-The words in brackets are "B&B" for a B&B and "shared annex" for **every** other shared unit, including a council hostel (`gates.ts:248`).
+The words in brackets name the unit's type: "B&B", "shared annex", "council hostel, not self-contained", "private sector lease, not self-contained" or "nightly-paid unit marked not self-contained" (`sharedKind` in `gates.ts`). Until this version every shared unit that was not a B&B was called a "shared annex", including a council hostel.
 
 **Legal basis cited.** `Homelessness (Suitability of Accommodation) (England) Order 2003 (B&B and shared facilities for families)`
 
@@ -1665,6 +1665,8 @@ Cost never makes a property eligible. It is shown beside the score and can only 
 
 > Decided by: ⟨name⟩, ⟨role⟩, ⟨date and time⟩. From the signed-in session (demo sign-in, no password).
 
+In the hosted version the same line reads "From the signed-in session (password and two-step verification; council and role from the staff list)." Until this version the PDF said "demo sign-in" whatever the version.
+
 **Our questions.**
 
 - (a) Which of these limits would a court or reviewer care about most? Is anything beyond the hosted version needed (for example a trusted time source)?
@@ -1681,7 +1683,9 @@ Cost never makes a property eligible. It is shown beside the score and can only 
 
 The PDF begins:
 
-> SYNTHETIC DEMO DATA: invented household and properties. Decision support only: the officer named below made the decision.
+> SYNTHETIC DEMO DATA: an invented household and property. Not a real case. Decision support only: the officer named below made the decision.
+
+The first sentence follows the record: in the demonstration it is as above; in the hosted version, for a council still trying the service with invented data, it reads "SYNTHETIC TRIAL DATA: an invented household and property, entered while the council tries the service. Not a real case."; for a council's real data there is no such sentence, only "Decision support only: …". Until this version the PDF and the audit pack always said "synthetic demo data".
 
 **Our questions.**
 

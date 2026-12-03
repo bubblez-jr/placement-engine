@@ -10,8 +10,8 @@ Order: part 2 (legal-review faults, one commit each), then C.3, C.2, C.1, then w
 
 - Faults 2-4 (notices): src/audit/notices.ts (noticesOf, deadlinesNow), event notice_address_released, cmdReleaseNoticeAddress, route notice-address (+separation attack), DecisionRecord Notices UI. Pack 9.2/9.3/9.5/10.1(d). Bundle rebuilt. Walkthrough not yet extended for these.
 - Fault 5 (consent wording): consent.tsx, Decide, tasks, decision.ts; pack 8.1/8.2/8.3.
+- Fault 6 (small ones): search.ts note, gates sharedKind, HOW-IT-DECIDES bases + test, audit/labels.ts (data and sign-in labels; hosted ctx.hosted -> 'SYNTHETIC TRIAL DATA' notes). Pack 2.4/4.2/15.2/15.3.
 
 ## Next
 
-6. Small ones: out-of-area note, shared unit type, HOW-IT-DECIDES bases, PDF/record mode labels.
 7. C.3 council data; C.2 journey times; C.1 reminders.

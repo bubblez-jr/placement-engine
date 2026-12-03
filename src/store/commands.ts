@@ -55,6 +55,7 @@ import { parseHouseholdImport, type HouseholdImport } from '../engine/householdI
 import { validateHousehold } from '../engine/validate'
 import { caseNoteText, decisionJson, exportFileName, placementsCsv } from '../audit/exports'
 import { noticesOf, RELEASE_REASON_MIN_CHARS } from '../audit/notices'
+import { SYNTHETIC_DECISION_NOTE, SYNTHETIC_NOTE } from '../audit/labels'
 import { sha256Hex } from '../audit/hash'
 import { followsLink, linkTo, transferDecisionBlock, validateSearchLinks, validateTransferMoveIn } from '../engine/transfer'
 import { parsePropertiesCsv } from '../data/csv'
@@ -81,12 +82,17 @@ export interface CommandCtx {
    * then): every record says it is synthetic.
    */
   liveData?: boolean
+  /** Hosted mode (set by the server): a synthetic council's records say "trial data", not "demo data" */
+  hosted?: boolean
 }
 
-const SYNTHETIC = 'SYNTHETIC DEMO DATA. Not a real household.'
-const SYNTHETIC_DECISION = 'SYNTHETIC DEMO DATA. Not a real household or property.'
+const SYNTHETIC = 'synthetic'
+const SYNTHETIC_DECISION = 'synthetic-decision'
 function notesFor(ctx: CommandCtx, notes: string[]): string[] {
-  const labelled = ctx.liveData ? notes.filter(n => n !== SYNTHETIC && n !== SYNTHETIC_DECISION) : notes
+  const mode = ctx.hosted ? 'hosted' : 'demo'
+  const labelled = notes
+    .filter(n => !(ctx.liveData && (n === SYNTHETIC || n === SYNTHETIC_DECISION)))
+    .map(n => (n === SYNTHETIC ? SYNTHETIC_NOTE[mode] : n === SYNTHETIC_DECISION ? SYNTHETIC_DECISION_NOTE[mode] : n))
   return ctx.seeded ? [...labelled, `${SEEDED_NOTE}: synthetic, sealed when the demo data was loaded, through the same commands as live use.`] : labelled
 }
 

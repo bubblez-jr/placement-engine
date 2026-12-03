@@ -284,3 +284,78 @@ describe('8.1: consent wording agrees with who may be chosen', () => {
     expect(ui).not.toMatch(/parent/i)
   })
 })
+
+describe('small faults the pack found', () => {
+  it('2.4: the out-of-area note says "out of area" once', async () => {
+    const { searchHousehold } = await import('./fixtures')
+    const s = await searchHousehold(SCENARIOS.find(x => x.id === 'brief')!.household('2026-11-02'))
+    const notes = s.candidates.flatMap(c => c.cost.risks).filter(r => /out of area/i.test(r))
+    expect(notes.length).toBeGreaterThan(0)
+    for (const n of notes) expect(n).toBe('Out of area: record why nothing nearer was suitable.')
+  })
+  it('4.2: the shared-facilities check names the unit’s real type', async () => {
+    const { runGates } = await import('../src/engine/gates')
+    const { seedProperties, SUPPLIERS } = await import('../src/data/properties')
+    const { defaultRuleset } = await import('../src/data/ruleset')
+    const rs = defaultRuleset('2026-11-02T09:00:00.000Z')
+    const h = SCENARIOS.find(x => x.id === 'brief')!.household('2026-11-02')
+    const base = seedProperties('2026-11-02', '2026-11-02T09:00:00.000Z')[0]
+    const msg = (over: Partial<typeof base>) =>
+      runGates(h, { ...base, ...over }, SUPPLIERS[0], rs, 3, '2026-11-02T09:00:00.000Z').find(c => c.code === 'SHARED_FACILITIES_FAMILY')!.message
+    expect(msg({ unitType: 'bnb', selfContained: false })).toMatch(/^Shared facilities \(B&B\):/)
+    expect(msg({ unitType: 'annex_shared', selfContained: false })).toMatch(/^Shared facilities \(shared annex\):/)
+    expect(msg({ unitType: 'council_hostel', selfContained: false })).toMatch(/^Shared facilities \(council hostel, not self-contained\):/)
+    expect(msg({ unitType: 'psl', selfContained: false })).toMatch(/^Shared facilities \(private sector lease, not self-contained\):/)
+  })
+  it('1.4, 1.5, 1.6 and every gate: HOW-IT-DECIDES gives the same legal basis as the code', async () => {
+    const fs = await import('node:fs')
+    const { LAW } = await import('../src/engine/gates')
+    const doc = fs.readFileSync(new URL('../docs/HOW-IT-DECIDES.md', import.meta.url), 'utf8')
+    const row = (gate: string) => {
+      const line = doc.split('\n').find(l => l.startsWith(`| ${gate} `))!
+      return line.split('|')[3].trim()
+    }
+    expect(row('Capacity')).toBe(LAW.space)
+    expect(row('Too few bedrooms')).toBe(LAW.space)
+    expect(row('Accessible unit reserved')).toBe(LAW.sizePolicy)
+    expect(row('Too large')).toBe(LAW.sizePolicy)
+    expect(row('Approved supplier')).toBe(LAW.procurement)
+    expect(row('Already held or booked')).toBe(LAW.occupancy)
+    expect(row('Access must-haves')).toBe(LAW.equality)
+    expect(row('Pets')).toBe(LAW.pets)
+    expect(row('Shared facilities for a family')).toBe(LAW.bnb2003)
+    expect(row('Safeguarding zone')).toBe(LAW.safeguarding)
+    expect(row('Affordability')).toBe(LAW.affordability)
+  })
+  it('15.2, 15.3: the data and sign-in labels follow the record and the mode', async () => {
+    const { dataLabel, signInLabel } = await import('../src/audit/labels')
+    const demo = await placed('brief')
+    const r = demo.rec(demo.d)
+    expect(dataLabel(r)).toBe('SYNTHETIC DEMO DATA: an invented household and property. Not a real case.')
+    expect(signInLabel('demo')).toMatch(/demo sign-in, no password/)
+    expect(signInLabel('hosted')).not.toMatch(/demo/)
+    // Hosted, a council trying the service with invented data: "trial data", never "demo".
+    const ctxHosted = (live: boolean): CommandCtx => ({ ...officerAt('09:40'), hosted: true, liveData: live || undefined })
+    const d0 = await seed(at('09:00', MON), MON)
+    const { data, result } = await cmdSearch(d0, officerAt('09:30'), SCENARIOS.find(s => s.id === 'brief')!.household(MON), {
+      id: 'S-H',
+      travel: estimateProvider,
+    })
+    const input: DecisionInput = {
+      outcome: 'accepted',
+      chosenPropertyId: result.recommendedId,
+      reasonText: '',
+      startDate: MON,
+      confirmedFullListReviewed: true,
+      consent: { status: 'given', givenBy: 'Adult 1', method: 'in_person' },
+    }
+    const trial = (await cmdDecide(data, ctxHosted(false), result.id, input, review(at('09:35', MON)))).record
+    expect(trial.snapshot.notes[0]).toBe('SYNTHETIC TRIAL DATA. Not a real household or property.')
+    expect(dataLabel(trial)).toMatch(/^SYNTHETIC TRIAL DATA/)
+    const live = (await cmdDecide(data, ctxHosted(true), result.id, input, review(at('09:35', MON)))).record
+    expect(live.snapshot.notes.some(n => /SYNTHETIC/.test(n))).toBe(false)
+    expect(dataLabel(live)).toBeNull()
+    const { caseNoteText } = await import('../src/audit/exports')
+    expect(caseNoteText([live], live as never, at('10:00', MON))).not.toMatch(/SYNTHETIC (DEMO|TRIAL) DATA/)
+  })
+})
