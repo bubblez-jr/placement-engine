@@ -12,11 +12,13 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { extname, join, resolve } from 'node:path'
+import { siteHeaders, watchCsp } from './lib/site-headers.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
 const url = process.argv[2] ?? pathToFileURL(resolve('dist-demo/index.html')).href
 const out = p => resolve('screenshots', p)
 const errors = []
+const cspViolations = []
 const simulatedFailures = []
 const checks = {}
 const expect = (name, ok) => {
@@ -39,7 +41,8 @@ const server = createServer((req, res) => {
   }
   let file = join(DIST, path)
   if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html')
-  res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
+  // Served with the headers vercel.json gives the deployed site, Content-Security-Policy included.
+  res.writeHead(200, { ...siteHeaders(path), 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
   createReadStream(file).pipe(res)
 })
 await new Promise(r => server.listen(0, '127.0.0.1', r))
@@ -85,6 +88,7 @@ const lhaCsv = [
 async function open(options, name) {
   const ctx = await browser.newContext(options)
   const page = await ctx.newPage()
+  await watchCsp(page, cspViolations, name)
   page.on('console', m => {
     if (m.type() !== 'error') return
     // A failed request to a stand-in service is the failure being tested (an unknown postcode, a refused
@@ -1233,6 +1237,7 @@ console.log(
     {
       horizontalOverflowPx: overflow,
       errors,
+      cspViolations,
       simulatedNetworkFailures: simulatedFailures.length,
       checksPassed: Object.keys(checks).length - failed.length,
       checksFailed: failed,
@@ -1241,4 +1246,4 @@ console.log(
     2,
   ),
 )
-if (failed.length) process.exitCode = 1
+if (failed.length || cspViolations.length) process.exitCode = 1

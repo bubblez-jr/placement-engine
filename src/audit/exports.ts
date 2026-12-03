@@ -1,5 +1,6 @@
 import { dataLabel, isSyntheticRecord } from './labels'
 import { formatDate, formatDateTime } from '../engine/dates'
+import { csvField } from '../engine/csvLine'
 import { STATE_LABEL } from '../engine/placement'
 import type { ExportFormat } from '../engine/types'
 import type { ChainRecord, DecisionRecord } from './chain'
@@ -102,12 +103,8 @@ const CSV_HEADER = [
   'follows_decision',
 ] as const
 
-function csvCell(v: unknown): string {
-  const s = v === undefined || v === null ? '' : String(v)
-  // Quote anything with a comma, quote or newline; neutralise a leading formula character for spreadsheets.
-  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s
-  return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
-}
+// Quoted where needed, and a leading formula character neutralised for spreadsheets (csvField).
+const csvCell = csvField
 
 /** Every placement as one CSV row, worked out at `now` from the sealed records. */
 export function placementsCsv(chain: ChainRecord[], now: string): { text: string; rows: number } {

@@ -266,6 +266,21 @@ describe('the travel-matrix function', () => {
     ['not JSON', new Request('https://placement.example/api/travel-matrix', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'x' }), 415],
     ['a broken body', post('{"origins":'), 400],
     ['too large', post({ origins: 'x'.repeat(40_000) }), 413],
+    [
+      'too large, streamed with no length given',
+      new Request('https://placement.example/api/travel-matrix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: new ReadableStream({
+          start(c) {
+            for (let i = 0; i < 10; i++) c.enqueue(new TextEncoder().encode('x'.repeat(8_000)))
+            c.close()
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit),
+      413,
+    ],
   ])('refuses %s', async (_, request, status) => {
     const d = deps()
     const res = await handleTravelMatrix(request, d)

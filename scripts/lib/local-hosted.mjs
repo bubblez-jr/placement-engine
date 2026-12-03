@@ -10,6 +10,7 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import pg from 'pg'
 import { createAuthStandin } from './auth-standin.mjs'
+import { siteHeaders } from './site-headers.mjs'
 import { importTs } from './load-ts.mjs'
 import { freePort, startThrowawayPg } from './throwaway-pg.mjs'
 
@@ -139,12 +140,14 @@ export async function startLocalHosted({ outDir = 'dist-hosted-local', idleMinut
             sub = null
           }
           apiLog.push({ at: Date.now(), op: url.searchParams.get('op'), status: r.status, sub })
-          res.writeHead(r.status, Object.fromEntries(r.headers))
+          res.writeHead(r.status, { ...siteHeaders(url.pathname), ...Object.fromEntries(r.headers) })
           return res.end(Buffer.from(await r.arrayBuffer()))
         }
         let file = join(dist, decodeURIComponent(url.pathname))
         if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, 'index.html')
-        res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
+        // The app is served with the headers vercel.json gives the deployed site, Content-Security-Policy included.
+        // The Supabase project is this origin here, so 'self' stands for https://*.supabase.co.
+        res.writeHead(200, { ...siteHeaders(url.pathname), 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
         createReadStream(file).pipe(res)
       } catch (e) {
         res.writeHead(500)

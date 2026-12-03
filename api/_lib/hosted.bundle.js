@@ -3292,7 +3292,19 @@ function splitCsvLine(line) {
     } else cur += ch;
   }
   out.push(cur);
-  return out.map((s) => s.trim());
+  return out.map((s) => unguardCell(s.trim()));
+}
+var FORMULA_START = /^[=+\-@\t\r]/;
+function csvField(v) {
+  const s = v === void 0 || v === null ? "" : String(v);
+  const safe = typeof v === "string" && FORMULA_START.test(s) ? `'${s}` : s;
+  return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}
+function unguardCell(cell) {
+  return cell.length > 1 && cell[0] === "'" && FORMULA_START.test(cell.slice(1)) ? cell.slice(1) : cell;
+}
+function encodingProblem(text) {
+  return text.includes("\uFFFD") ? 'Some characters in this file could not be read: it is not saved as UTF-8. In the spreadsheet, save it as "CSV UTF-8 (comma delimited)" and try again.' : null;
 }
 
 // src/engine/subsidyTable.ts
@@ -3313,6 +3325,11 @@ function parseLhaCsv(text, inventoryBrmas = /* @__PURE__ */ new Map()) {
   const warnings = [];
   const lines = text.replace(/^﻿/, "").split(/\r?\n/).map((l, i) => ({ l, n: i + 1 })).filter((x) => x.l.trim().length > 0);
   const out = { table: null, rows: 0, errors: errors2, warnings, ignoredColumns: [] };
+  const encoding = encodingProblem(text);
+  if (encoding) {
+    errors2.push(encoding);
+    return out;
+  }
   if (lines.length < 2) {
     errors2.push("The file needs a header row and at least one area.");
     return out;
@@ -3798,11 +3815,7 @@ var CSV_HEADER = [
   "moved_to_decision",
   "follows_decision"
 ];
-function csvCell(v) {
-  const s = v === void 0 || v === null ? "" : String(v);
-  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
-  return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
-}
+var csvCell = csvField;
 function placementsCsv(chain, now) {
   const recs = new Map(decisionRecords(chain).map((r) => [r.seq, r]));
   const rows = placementsFrom(chain, now).map((p) => {
@@ -4101,6 +4114,8 @@ function parsePropertiesCsv(text, nowIso, confirmedBy) {
     );
   if (/[\u0000-\u0008\u000E-\u001F]/.test(text) || text.startsWith("PK") || text.startsWith("%PDF"))
     return none("This does not look like a CSV file. Save the spreadsheet as CSV (comma separated values) and try again.");
+  const encoding = encodingProblem(text);
+  if (encoding) return none(encoding);
   const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) return none("The file needs a header row and at least one property.");
   if (lines.length - 1 > MAX_IMPORT_ROWS) return none(`The file has ${lines.length - 1} rows. Import at most ${MAX_IMPORT_ROWS} properties at a time.`);
@@ -4254,6 +4269,8 @@ function parseSuppliersCsv(text) {
     return none(`The file is too large (${Math.round(text.length / 1e3)} KB). Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`);
   if (/[\u0000-\u0008\u000E-\u001F]/.test(text) || text.startsWith("PK") || text.startsWith("%PDF"))
     return none("This does not look like a CSV file. Save the spreadsheet as CSV (comma separated values) and try again.");
+  const encoding = encodingProblem(text);
+  if (encoding) return none(encoding);
   const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) return none("The file needs a header row and at least one supplier.");
   if (lines.length - 1 > MAX_SUPPLIER_ROWS) return none(`The file has ${lines.length - 1} rows. Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`);
@@ -5215,6 +5232,30 @@ var STATUS_FOR = {
   daily_cap: 429,
   busy: 429
 };
+async function readCapped(req, max) {
+  if (Number(req.headers.get("content-length") ?? "0") > max) return null;
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const parts = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => void 0);
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
 async function handleTravelMatrix(req, deps) {
   if (req.method !== "POST") return fail(405, "invalid_request", "Use POST.", { Allow: "POST" });
   if (hostedDeployment(deps.env)) {
@@ -5227,8 +5268,8 @@ async function handleTravelMatrix(req, deps) {
     return fail(429, "busy", failureMessage("busy"), { "Retry-After": "60" });
   }
   if (!(req.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) return fail(415, "invalid_request", "Send JSON.");
-  const text = await req.text();
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return fail(413, "invalid_request", "The request is too large.");
+  const text = await readCapped(req, MAX_BODY_BYTES);
+  if (text === null) return fail(413, "invalid_request", "The request is too large.");
   let body;
   try {
     body = JSON.parse(text);
@@ -6349,11 +6390,33 @@ function searchIdFactory() {
   const bytes = crypto.getRandomValues(new Uint8Array(6));
   return `S-${Date.now().toString(36).toUpperCase()}-${[...bytes].map((b) => b.toString(36).padStart(2, "0")).join("").slice(0, 8).toUpperCase()}`;
 }
+async function readCapped2(req, max) {
+  if (Number(req.headers.get("content-length") ?? "0") > max) return null;
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const parts = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => void 0);
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
 async function readBody(req) {
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES2) throw new ApiError(413, "too_large", "That is too large to send in one go.");
-  const text = await req.text();
-  if (text.length > MAX_BODY_BYTES2) throw new ApiError(413, "too_large", "That is too large to send in one go.");
+  const text = await readCapped2(req, MAX_BODY_BYTES2);
+  if (text === null) throw new ApiError(413, "too_large", "That is too large to send in one go.");
   if (!text) return {};
   let v;
   try {
@@ -6371,8 +6434,9 @@ async function handleApi(req, deps) {
   const started = Date.now();
   const url = new URL(req.url, "http://local");
   const op = url.searchParams.get("op");
+  const knownOp = op && (routeFor(op) || CRON_OPS.includes(op)) ? op : "unknown";
   const done = (status, body, code, extra = {}) => {
-    if ("log" in deps) deps.log("api", { op: (op ?? "").slice(0, 40), status, code, ms: Date.now() - started });
+    if ("log" in deps) deps.log("api", { op: knownOp, status, code, ms: Date.now() - started });
     return json2(status, body, extra);
   };
   if (!("config" in deps))
@@ -6445,7 +6509,7 @@ async function handleApi(req, deps) {
       (tx) => takeRequest(tx, { userId: verified.userId, address, heavy: !!route.heavy }, deps.config.rateLimits, at)
     );
     if (hit) {
-      deps.log("limit", { op: (op ?? "").slice(0, 40), limit: hit });
+      deps.log("limit", { op: knownOp, limit: hit });
       throw new LimitError(retryAfter(at.getTime()));
     }
     const body = route.method === "POST" ? await readBody(req) : {};

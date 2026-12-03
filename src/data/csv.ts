@@ -1,5 +1,5 @@
 import type { ComplianceItem, Property, Supplier, UnitType } from '../engine/types'
-import { splitCsvLine as splitLine } from '../engine/csvLine'
+import { csvField, encodingProblem, splitCsvLine as splitLine } from '../engine/csvLine'
 import { MAX_UNITS, unitsOf } from '../engine/occupancy'
 import { isRealDate } from '../engine/validate'
 
@@ -77,6 +77,8 @@ export function parsePropertiesCsv(text: string, nowIso: string, confirmedBy: st
     )
   if (/[\u0000-\u0008\u000E-\u001F]/.test(text) || text.startsWith('PK') || text.startsWith('%PDF'))
     return none('This does not look like a CSV file. Save the spreadsheet as CSV (comma separated values) and try again.')
+  const encoding = encodingProblem(text)
+  if (encoding) return none(encoding)
   const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0)
   if (lines.length < 2) return none('The file needs a header row and at least one property.')
   if (lines.length - 1 > MAX_IMPORT_ROWS) return none(`The file has ${lines.length - 1} rows. Import at most ${MAX_IMPORT_ROWS} properties at a time.`)
@@ -225,10 +227,7 @@ export function parsePropertiesCsv(text: string, nowIso: string, confirmedBy: st
 }
 
 export function propertiesToCsv(props: Property[]): string {
-  const esc = (v: unknown) => {
-    const s = v === undefined || v === null ? '' : String(v)
-    return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
-  }
+  const esc = csvField
   const exp = (p: Property, t: string) => p.compliance.find(c => c.type === t)?.expires ?? ''
   const rows = props.map(p =>
     [
@@ -294,6 +293,8 @@ export function parseSuppliersCsv(text: string): SupplierCsvResult {
     return none(`The file is too large (${Math.round(text.length / 1000)} KB). Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`)
   if (/[\u0000-\u0008\u000E-\u001F]/.test(text) || text.startsWith('PK') || text.startsWith('%PDF'))
     return none('This does not look like a CSV file. Save the spreadsheet as CSV (comma separated values) and try again.')
+  const encoding = encodingProblem(text)
+  if (encoding) return none(encoding)
   const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0)
   if (lines.length < 2) return none('The file needs a header row and at least one supplier.')
   if (lines.length - 1 > MAX_SUPPLIER_ROWS) return none(`The file has ${lines.length - 1} rows. Import at most ${MAX_SUPPLIER_ROWS} suppliers at a time.`)
@@ -325,6 +326,5 @@ export function parseSuppliersCsv(text: string): SupplierCsvResult {
 }
 
 export function suppliersToCsv(suppliers: Supplier[]): string {
-  const q = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
-  return [SUPPLIER_COLUMNS.join(','), ...suppliers.map(s => [q(s.id), q(s.name), s.approved ? 'yes' : 'no'].join(','))].join('\n')
+  return [SUPPLIER_COLUMNS.join(','), ...suppliers.map(s => [csvField(s.id), csvField(s.name), s.approved ? 'yes' : 'no'].join(','))].join('\n')
 }

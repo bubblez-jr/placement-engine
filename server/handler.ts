@@ -103,11 +103,39 @@ function searchIdFactory(): string {
     .toUpperCase()}`
 }
 
+/**
+ * The request body as text, read a piece at a time and abandoned as soon as it
+ * passes `max` bytes, whatever Content-Length said (a client can leave it out
+ * or lie). Null if it is too large.
+ */
+async function readCapped(req: Request, max: number): Promise<string | null> {
+  if (Number(req.headers.get('content-length') ?? '0') > max) return null
+  if (!req.body) return ''
+  const reader = req.body.getReader()
+  const parts: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) {
+      await reader.cancel().catch(() => undefined)
+      return null
+    }
+    parts.push(value)
+  }
+  const all = new Uint8Array(size)
+  let at = 0
+  for (const p of parts) {
+    all.set(p, at)
+    at += p.byteLength
+  }
+  return new TextDecoder().decode(all)
+}
+
 async function readBody(req: Request): Promise<Record<string, unknown>> {
-  const declared = Number(req.headers.get('content-length') ?? '0')
-  if (declared > MAX_BODY_BYTES) throw new ApiError(413, 'too_large', 'That is too large to send in one go.')
-  const text = await req.text()
-  if (text.length > MAX_BODY_BYTES) throw new ApiError(413, 'too_large', 'That is too large to send in one go.')
+  const text = await readCapped(req, MAX_BODY_BYTES)
+  if (text === null) throw new ApiError(413, 'too_large', 'That is too large to send in one go.')
   if (!text) return {}
   let v: unknown
   try {
@@ -128,8 +156,10 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
   const started = Date.now()
   const url = new URL(req.url, 'http://local')
   const op = url.searchParams.get('op')
+  const knownOp = op && (routeFor(op) || (CRON_OPS as readonly string[]).includes(op)) ? op : 'unknown'
   const done = (status: number, body: unknown, code: string, extra: Record<string, string> = {}) => {
-    if ('log' in deps) deps.log('api', { op: (op ?? '').slice(0, 40), status, code, ms: Date.now() - started })
+    // Only a known operation's name is logged: anything else a caller puts in the query string is not.
+    if ('log' in deps) deps.log('api', { op: knownOp, status, code, ms: Date.now() - started })
     return json(status, body, extra)
   }
   if (!('config' in deps))
@@ -215,7 +245,7 @@ export async function handleApi(req: Request, deps: Deps | { missing: string[] }
       takeRequest(tx, { userId: verified.userId, address, heavy: !!route.heavy }, deps.config.rateLimits, at),
     )
     if (hit) {
-      deps.log('limit', { op: (op ?? '').slice(0, 40), limit: hit })
+      deps.log('limit', { op: knownOp, limit: hit })
       throw new LimitError(retryAfter(at.getTime()))
     }
 

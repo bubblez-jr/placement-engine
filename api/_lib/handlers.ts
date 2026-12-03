@@ -147,6 +147,36 @@ const STATUS_FOR: Record<FailureCode, number> = {
 }
 
 /** POST /api/travel-matrix: coordinates and arrival times in, minutes and distances out. */
+/**
+ * The request body as text, read a piece at a time and abandoned as soon as it
+ * passes `max` bytes, whatever Content-Length said (a client can leave it out
+ * or lie). Null if it is too large.
+ */
+async function readCapped(req: Request, max: number): Promise<string | null> {
+  if (Number(req.headers.get('content-length') ?? '0') > max) return null
+  if (!req.body) return ''
+  const reader = req.body.getReader()
+  const parts: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) {
+      await reader.cancel().catch(() => undefined)
+      return null
+    }
+    parts.push(value)
+  }
+  const all = new Uint8Array(size)
+  let at = 0
+  for (const p of parts) {
+    all.set(p, at)
+    at += p.byteLength
+  }
+  return new TextDecoder().decode(all)
+}
+
 export async function handleTravelMatrix(req: Request, deps: Deps): Promise<Response> {
   if (req.method !== 'POST') return fail(405, 'invalid_request', 'Use POST.', { Allow: 'POST' })
   if (hostedDeployment(deps.env)) {
@@ -159,8 +189,8 @@ export async function handleTravelMatrix(req: Request, deps: Deps): Promise<Resp
     return fail(429, 'busy', failureMessage('busy'), { 'Retry-After': '60' })
   }
   if (!(req.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return fail(415, 'invalid_request', 'Send JSON.')
-  const text = await req.text()
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return fail(413, 'invalid_request', 'The request is too large.')
+  const text = await readCapped(req, MAX_BODY_BYTES)
+  if (text === null) return fail(413, 'invalid_request', 'The request is too large.')
   let body: unknown
   try {
     body = JSON.parse(text)

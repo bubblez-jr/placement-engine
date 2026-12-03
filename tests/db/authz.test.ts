@@ -136,6 +136,26 @@ describe('every route refuses every way in without a good session', () => {
   })
 })
 
+describe('what every answer carries', () => {
+  it('never cached, never sniffed, never framed; success, refusal and unknown route alike', async () => {
+    const reqs = [
+      new Request('http://local/api/v1?op=state', { headers: { authorization: `Bearer ${A.by.auditor.token}` } }),
+      new Request('http://local/api/v1?op=state'),
+      new Request('http://local/api/v1?op=nope'),
+      new Request('http://local/api/v1?op=anchor'),
+    ]
+    for (const req of reqs) {
+      const res = await handleApi(req, h.deps)
+      expect(res.headers.get('cache-control'), req.url).toBe('no-store')
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'")
+      expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    }
+    const off = await handleApi(new Request('http://local/api/v1?op=state'), { missing: ['DATABASE_URL'] })
+    expect(off.headers.get('cache-control')).toBe('no-store')
+  })
+})
+
 describe('the scheduled jobs: their own secret, and nothing else', () => {
   const cron = (op: string, authorization: string | null, method: 'GET' | 'POST' = 'GET') =>
     h.call(op, null, {}, { method, headers: authorization === null ? {} : { authorization } })

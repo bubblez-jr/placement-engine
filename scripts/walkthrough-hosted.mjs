@@ -16,14 +16,17 @@
 //   npm run walkthrough:hosted          (needs `npm run build:server` to be current)
 import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { totp } from './lib/auth-standin.mjs'
 import { startLocalHosted } from './lib/local-hosted.mjs'
+import { watchCsp } from './lib/site-headers.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
 const out = p => resolve('screenshots/hosted', p)
 mkdirSync(resolve('screenshots/hosted'), { recursive: true })
 const errors = []
+const cspViolations = []
 const expectedFailures = []
 const checks = {}
 const expect = (name, ok) => {
@@ -37,6 +40,12 @@ const consoleLog = []
 const t0 = Date.now()
 const stack = await startLocalHosted({ idleMinutes: 5, log: m => console.error(`[stack] ${m}`) })
 const browser = await chromium.launch()
+// The hosted build the stack just made holds no server setting by name, and none of the stack's secret values.
+const bundleCheck = spawnSync(process.execPath, ['scripts/check-bundles.mjs', '--hosted', 'dist-hosted-local'], {
+  encoding: 'utf8',
+  env: { ...process.env, CHECK_SECRET_VALUES: 'local-service-key,api-local,owner-local,local-cron-secret,re_local_test_key' },
+})
+expect('hostedBundleHasNoServerSecrets', bundleCheck.status === 0)
 try {
   // Two councils, with the synthetic inventory. Atlas Lodge's three rooms become one, so the race is for the last room.
   const A = await stack.council('Demo Borough Council (pilot, synthetic data)')
@@ -54,6 +63,7 @@ try {
   async function open(name, options = {}) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options })
     const page = await ctx.newPage()
+    await watchCsp(page, cspViolations, name)
     pages.push({ name, page })
     page.on('console', m => {
       consoleLog.push({ at: Date.now(), page: name, type: m.type(), text: m.text().slice(0, 300) })
@@ -481,6 +491,7 @@ console.log(
     {
       horizontalOverflowPx: overflow,
       errors,
+      cspViolations,
       expectedRefusalsLogged: expectedFailures.length,
       checksPassed: Object.values(checks).filter(Boolean).length,
       checksFailed: failed,
@@ -490,4 +501,4 @@ console.log(
     2,
   ),
 )
-process.exit(failed.length || errors.length || overflow > 0 ? 1 : 0)
+process.exit(failed.length || errors.length || cspViolations.length || overflow > 0 ? 1 : 0)

@@ -48,8 +48,9 @@ export function StaffAdmin() {
     setFlash(null)
     try {
       const { result } = await send<{ seq: number }>(op, input, 'manage_staff')
-      setFlash({ ok: true, text: `${done} Recorded as record #${result.seq}.` })
+      // The table first, then the message: the message never says it is done while the row still shows the old state.
       await load()
+      setFlash({ ok: true, text: `${done} Recorded as record #${result.seq}.` })
       return true
     } catch (e) {
       setFlash({ ok: false, text: (e as Error).message })

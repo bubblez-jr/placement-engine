@@ -61,6 +61,25 @@ describe('the route table', () => {
       h.deps,
     )
     expect(big.status).toBe(413)
+    // No Content-Length (or a false one): the body is read a piece at a time and abandoned once it passes the limit.
+    let pulled = 0
+    const streamed = await handleApi(
+      new Request('http://local/api/v1?op=search', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${A.by.ta_officer.token}` },
+        body: new ReadableStream({
+          pull(c) {
+            pulled++
+            if (pulled > 1_000) c.close()
+            else c.enqueue(new TextEncoder().encode('x'.repeat(100_000)))
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit),
+      h.deps,
+    )
+    expect(streamed.status).toBe(413)
+    expect(pulled).toBeLessThan(50)
     const junk = await handleApi(
       new Request('http://local/api/v1?op=search', { method: 'POST', headers: { authorization: `Bearer ${A.by.ta_officer.token}` }, body: '{nope' }),
       h.deps,

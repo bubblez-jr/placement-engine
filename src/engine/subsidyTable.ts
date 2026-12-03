@@ -1,4 +1,4 @@
-import { splitCsvLine } from './csvLine'
+import { encodingProblem, splitCsvLine } from './csvLine'
 import { isRealDate } from './validate'
 import type { IsoDate, Issue, Ruleset } from './types'
 
@@ -67,6 +67,11 @@ export function parseLhaCsv(text: string, inventoryBrmas: Map<string, number> = 
     .map((l, i) => ({ l, n: i + 1 }))
     .filter(x => x.l.trim().length > 0)
   const out: LhaParse = { table: null, rows: 0, errors, warnings, ignoredColumns: [] }
+  const encoding = encodingProblem(text)
+  if (encoding) {
+    errors.push(encoding)
+    return out
+  }
   if (lines.length < 2) {
     errors.push('The file needs a header row and at least one area.')
     return out
