@@ -40,20 +40,20 @@ A backup file holds everything the council's records hold (synthetic until the c
 <!-- drill:start -->
 
 ```
-Restore drill, 2026-12-03T00:00:03.370Z, PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1), pg_dump (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
+Restore drill, 2026-12-03T00:10:20.881Z, PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1), pg_dump (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
 
-[0.8s] 1. Source database: migrations, then activity through the API
+[0.7s] 1. Source database: migrations, then activity through the API
   2 councils, searches, decisions, provider confirmations, an export, a staff change and a daily anchor, all through the API
 
-[1.6s] 2. Backup export of the source, verified with no database
+[1.3s] 2. Backup export of the source, verified with no database
   PASS Drill Borough A (synthetic): 6 records verify from the file
   PASS Drill Borough B (synthetic): 6 records verify from the file
 
-[1.6s] 3. pg_dump of the whole database, restored into an empty database
+[1.3s] 3. pg_dump of the whole database, restored into an empty database
   PASS pg_dump
   PASS pg_restore into an empty database
 
-[1.8s] 4. Every chain in the restored database verified and compared
+[1.5s] 4. Every chain in the restored database verified and compared
   PASS Drill Borough A (synthetic): 6 records verify after restore
   PASS Drill Borough B (synthetic): 6 records verify after restore
   PASS restored chains, heads, anchors and data identical to the source
@@ -69,14 +69,14 @@ Restore drill, 2026-12-03T00:00:03.370Z, PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0
   PASS row count reminder_log: 0 → 0
   PASS row count travel_usage: 0 → 0
 
-[1.9s] 5. The restored database still protects the chain, and the API carries on
+[1.6s] 5. The restored database still protects the chain, and the API carries on
   PASS refused: update placement.chain_records set payload = payload: chain_records is insert-only: UPDATE refused
   PASS refused: delete from placement.chain_records: chain_records is insert-only: DELETE refused
   PASS refused: truncate placement.chain_records: chain_records is insert-only: TRUNCATE refused
   PASS Drill Borough A (synthetic): a new record appended after restore (#7) and the server verifies all 7
   PASS Drill Borough B (synthetic): a new record appended after restore (#7) and the server verifies all 7
 
-DRILL PASSED in 2.3s
+DRILL PASSED in 1.9s
 ```
 
 <!-- drill:end -->

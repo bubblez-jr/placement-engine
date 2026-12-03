@@ -142,6 +142,28 @@ The product gains a second mode. **Demo mode** is today's app. **Hosted mode** h
 - The latest chain hash for each council is written daily to a separate anchor record, so tampering with the database itself is detectable.
 - What the live service must have switched on (point-in-time recovery, backup retention, who can restore) goes in the go-live checklist: we cannot confirm hosting settings from code.
 
+### Phase B: what was built (branch `v3-pilot-readiness`)
+
+The design as built, the tables, roles, routes and the list of what has not run against real Supabase are in [ARCHITECTURE.md](../ARCHITECTURE.md#hosted-mode-v3-phase-b); the switch-on steps in [HOSTED-SETUP.md](../HOSTED-SETUP.md); backups in [BACKUPS.md](../BACKUPS.md).
+
+- **B.1.** `VITE_BACKEND=hosted` (with the Supabase URL and anon key) builds hosted mode; without it the build is the demo and contains no hosted code (`npm run check:bundles`). The API (`api/v1.ts` over `server/`) runs the demo's `cmd*` functions in one transaction per request under the caller's identity; the browser reads and writes only through it (`src/hosted/store.tsx` gives screens the same `AppApi`).
+- **B.2.** Supabase Auth with TOTP (`src/hosted/HostedApp.tsx`); the API verifies tokens itself (`server/auth.ts`) and takes council and role from `placement.members`; the Staff screen invites, changes roles and switches access off, each change sealed; `npm run council:create` makes the first council and administrator; sign-out, and sign-out after inactivity.
+- **B.3.** `supabase/migrations/`: every table has row-level security, deny by default; the API runs as `placement_app` with the caller's claims; the chain is insert-only, gapless and hash-checked by the database over the exact stored text. `tests/db/schema.test.ts`, `separation.test.ts`, `chain.test.ts`, `tokens.test.ts`.
+- **B.4.** A per-council lock before every write; `tests/db/concurrency.test.ts` races two decisions for the last unit (100 trials), two transfers (30), a decision against an extension (50) and an import against a decision (30): exactly one wins every time; a transfer's two records are written together or not at all. The losing officer sees "taken after this search ran" and **Run the search again** (`npm run walkthrough:hosted`).
+- **B.5.** Refresh on focus, every 15 seconds and after every command; commands carry the revision they were built on and a refusal after the data moved on is marked stale and reloads. Searches run on the server.
+- **B.6.** `npm run backup:export`, `backup:verify`, the daily anchor (Vercel cron), and `npm run drill:restore`, recorded in BACKUPS.md.
+
+### Phase B decisions and deviations
+
+- **The API's database role is `placement_app`, not Supabase's `authenticated`**, so a user's own token cannot reach the tables through Supabase's data API; the caller's verified claims still drive every row-level policy ("under the caller's identity").
+- **Two-step verification is enforced by the database as well as the API.** "Configurable off for local development" needs both a server setting (ignored on Vercel production and preview) and the database owner marking the member exempt.
+- **The chain lock is the head row**, taken by `lock_council()`; the head moves only in the insert trigger, which also checks every hash.
+- **Staff changes are sealed records without email addresses**; the first administrator, created by the set-up script, is not sealed.
+- **The daily anchor is a table in the same database** (and in every backup file); a copy outside the database is open.
+- **The tables phase C needs**: `reminder_log` and `travel_usage` exist, empty.
+- **Commands load the council's whole chain**: about 200 KB per decision record, so this suits the first weeks of a pilot; the next step (projections) is described in ARCHITECTURE.md.
+- **The Vercel function runs a committed bundle** of `server/` (`npm run build:server`, checked in CI).
+
 ## Phase C: reminders, journey times, council data (points 7, 8, 9)
 
 ### C.1 Email reminders

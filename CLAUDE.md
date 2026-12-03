@@ -4,7 +4,8 @@ Decision support for council temporary accommodation placements. Read `README.md
 
 ## Before you push
 
-- `npm run check` must pass: typecheck, tests, Prettier. CI runs the same, plus both builds.
+- `npm run check` must pass: typecheck, tests, Prettier. CI runs the same, plus both builds, the bundle checks and the database suite.
+- Hosted mode (`server/`, `supabase/migrations/`, `src/hosted/`): `npm run test:db` must pass (real Postgres; it fails rather than skips without one). After changing `server/` or anything it imports from `src/`, run `npm run build:server` and commit `api/_lib/hosted.bundle.js` (CI checks it is current). Hosted UI changes: `npm run walkthrough:hosted` too.
 - Engine changes need a test. The five scenarios in `tests/scenarios.test.ts` are the regression suite; if a ranking changes, explain why in the commit message.
 - UI changes: `npm run build && npm run build:demo && npm run walkthrough`, then look at the screenshots, including phone width and dark mode. The script reports horizontal overflow; it must be 0, with no console errors (failed requests to the stand-in services are counted separately).
 
@@ -18,6 +19,8 @@ Decision support for council temporary accommodation placements. Read `README.md
 - **Every journey time and subsidy figure says where it came from**, on screen and in the sealed record: TravelTime or the estimate (and why it fell back), the official table (with its citation) or illustrative figures. Nothing is shown as real or official unless it was loaded from a cited source.
 - **Keys stay on the server.** Vendor keys live only in the functions in `api/` (environment variables); the browser sends coordinates and times, never names or case details, and the functions log outcome codes and counts only.
 - **Policy is versioned and hashed.** Decisions reference the rule-set hash; never mutate a published rule-set.
+- **Hosted mode never trusts the browser.** Council and role come from `placement.members`; the actor on a record is built on the server. Every API route is in `server/routes.ts` with its permission, and every route has an attack in `tests/db/separation.test.ts`. Every table has row-level security and is listed in `tests/db/schema.test.ts`. Migrations are idempotent and never edited once run: add a new file.
+- **The demo stays the demo.** Without hosted configuration the build must contain no hosted code (`npm run check:bundles`).
 - **The seal is append-only.** Don't change `canonicalize()` or the chain format without a migration plan; old records must still verify.
 
 ## Code style
