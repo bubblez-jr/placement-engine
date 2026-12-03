@@ -106,7 +106,7 @@ describe('the anchor outside the database (phase D)', () => {
   })
 
   it('anchor:check: the outside copies match an honest backup, and catch a record rewritten in the database with its anchors', async () => {
-    const { anchorEmail, checkAnchors, readAnchorLines } = await import('../../server/anchor')
+    const { anchorEmail, anchorLine, checkAnchors, readAnchorLines } = await import('../../server/anchor')
     const c = ours(backup)
     const outside = anchorEmail(
       [{ councilId: A.id, councilName: c.council.name, seq: c.head.seq, rowHash: c.head.rowHash, anchoredAt: '2026-12-04T02:17:00.000Z', anchorEmail: null }],
@@ -119,6 +119,9 @@ describe('the anchor outside the database (phase D)', () => {
       .join('\n')
     const anchors = readAnchorLines(saved)
     expect(anchors).toHaveLength(1)
+    // The same anchor read from a function log export (one JSON object per line).
+    const logged = `${JSON.stringify({ event: 'api', op: 'state' })}\n${JSON.stringify({ event: 'anchor', line: anchorLine(anchors[0]) })}\n`
+    expect(readAnchorLines(logged)).toEqual(anchors)
     expect(checkAnchors(backup, anchors)).toEqual({ checked: 1, unknownCouncil: 0, problems: [] })
     // Someone with the owner's password rewrites record 1 and every hash after it, and the anchors in the database.
     const forged = structuredClone(backup)

@@ -4,16 +4,42 @@ What protects a council's records in hosted mode, what has been tested here, and
 
 ## What there is
 
-| Layer                     | What it does                                                                                                                                                                                                                                       | Where                                                      |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| The chain in the database | Insert-only (updates, deletes and truncation refused by triggers, for every role including the owner unless a trigger is dropped), gapless sequence numbers, and every row hash checked by Postgres over the exact stored text when it is inserted | `supabase/migrations/`, [ARCHITECTURE.md](ARCHITECTURE.md) |
-| Daily anchor              | A scheduled call (`/api/v1?op=anchor`, Vercel cron at 02:17 UTC, `CRON_SECRET`) copies every council's latest record number and hash into `chain_anchors`, itself insert-only. A later edit to an anchored record no longer matches its anchor     | `api/v1.ts`, `vercel.json`                                 |
-| Backup export             | Every council's state and chain, with each record's exact hashed text, to one JSON file (`placement-backup/1`), read in one consistent snapshot                                                                                                    | `npm run backup:export -- <file>`                          |
-| Backup verification       | Checks a file end to end with no database: links, hashes over the stored text, canonical form, the head, every anchor, every policy version's hash                                                                                                 | `npm run backup:verify -- <file>`                          |
-| Supabase's own backups    | Daily physical backups on paid plans, and point-in-time recovery as an add-on                                                                                                                                                                      | Supabase dashboard (not confirmable from code)             |
-| Restore drill             | Dump, restore into an empty database, verify every chain, compare with the source and count rows, check the triggers still refuse edits and the API carries on                                                                                     | `npm run drill:restore`                                    |
+| Layer                       | What it does                                                                                                                                                                                                                                       | Where                                                      |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| The chain in the database   | Insert-only (updates, deletes and truncation refused by triggers, for every role including the owner unless a trigger is dropped), gapless sequence numbers, and every row hash checked by Postgres over the exact stored text when it is inserted | `supabase/migrations/`, [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Daily anchor                | A scheduled call (`/api/v1?op=anchor`, Vercel cron at 02:17 UTC, `CRON_SECRET`) copies every council's latest record number and hash into `chain_anchors`, itself insert-only. A later edit to an anchored record no longer matches its anchor     | `api/v1.ts`, `vercel.json`                                 |
+| Anchor outside the database | Since phase D the same job also returns each anchor in its answer to the scheduler, writes one line per council to the function log, and emails them to the council's own address and to Book-flo's (`ANCHOR_EMAIL_TO`). Counts and hashes only    | `server/anchor.ts`                                         |
+| Anchor check                | Compares anchors kept outside the database (saved emails, log lines) with a backup file: a record changed after its anchor left no longer matches                                                                                                  | `npm run anchor:check -- <backup> <saved anchors>`         |
+| Backup export               | Every council's state and chain, with each record's exact hashed text, to one JSON file (`placement-backup/1`), read in one consistent snapshot                                                                                                    | `npm run backup:export -- <file>`                          |
+| Backup verification         | Checks a file end to end with no database: links, hashes over the stored text, canonical form, the head, every anchor, every policy version's hash                                                                                                 | `npm run backup:verify -- <file>`                          |
+| Supabase's own backups      | Daily physical backups on paid plans, and point-in-time recovery as an add-on                                                                                                                                                                      | Supabase dashboard (not confirmable from code)             |
+| Restore drill               | Dump, restore into an empty database, verify every chain, compare with the source and count rows, check the triggers still refuse edits and the API carries on                                                                                     | `npm run drill:restore`                                    |
 
-**The anchor is in the same database.** It detects an edit made through any route that leaves the anchors alone, and it makes a backup file self-checking, but someone with the database owner's password could change both. A copy of each day's anchor outside the database (a write-once storage bucket with object lock, or an emailed digest to the council) is a go-live step: [PILOT-READINESS.md](PILOT-READINESS.md).
+## The anchor outside the database
+
+The `chain_anchors` table is in the same database as the records: someone with the database owner's password could rewrite a council's chain, re-seal every hash after the change and rewrite the anchors to match, and both `backup:verify` and the database's own checks would pass. Phase D puts a copy where they cannot reach it.
+
+Each morning's anchor job ends by sending each anchor out, as a line of plain text:
+
+```
+anchor <council id> <record number> <hash of that record> <time anchored>
+```
+
+- in the job's answer to Vercel's scheduler;
+- in the function log, one `{"event":"anchor","line":"anchor …"}` per council;
+- by email: each council's own anchor to the council's `anchor_email` (set with `council:create --anchor-email`, or by the owner in SQL), and every council's to Book-flo's addresses in `ANCHOR_EMAIL_TO`. A failure to email is reported in the job's answer and log; the anchor is still taken.
+
+The email holds the council's name, record counts and fingerprints: nothing about anyone. Keep these emails in a mailbox in a different account from Supabase and Vercel (the council's records mailbox is ideal), so that nobody who can change the database can also change them.
+
+**Checking.** Save the emails (or the log lines) into a text file, then:
+
+```bash
+npm run anchor:check -- backup-2026-12-02.json saved-anchors.txt
+```
+
+It reads every `anchor …` line in the text (quoted reply lines too) and checks each against that council's chain in the backup: the record must be there with the same hash. A record changed, removed or re-sealed after its anchor was sent fails, naming the council and the record. Run `backup:verify` as well: that checks the chain itself, this checks it against the outside copies. Tested: `tests/db/backup.test.ts` rewrites a council's whole chain and its anchors in the database, so that `backup:verify` passes, and `anchor:check` catches it.
+
+Not built: a write-once storage bucket (object lock) as a third copy. The emails are the outside copy for the pilot.
 
 ## Running them
 
@@ -89,5 +115,5 @@ These cannot be confirmed from code; they go on the go-live checklist (phase D).
 - Who may restore: named people with access to the Supabase organisation, with two-step verification on their Supabase accounts. Confirmed by Jorge.
 - A first restore of the live project into a separate project, followed by `backup:export` and `backup:verify`, recorded like the drill above. Done by Jorge before real data goes in.
 - The daily anchor running: `chain_anchors` gains a row per council per day (Vercel → Cron Jobs shows the runs). Checked by Jorge a day after switch-on.
-- A copy of the anchors outside the database (write-once storage). Not built.
+- The anchor emails arriving: the council's mailbox and `ANCHOR_EMAIL_TO` receive one each morning, and a first `anchor:check` against a fresh backup passes. Checked by Jorge a day after switch-on; the council keeps the emails.
 - An import from a backup file into an empty project (`placement-backup/1` → tables). Not built; the drill restores from `pg_dump`.

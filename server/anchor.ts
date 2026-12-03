@@ -25,18 +25,19 @@ export interface Anchor {
   anchorEmail: string | null
 }
 
-export const ANCHOR_LINE = /^anchor (?<council>[0-9a-f-]{36}) (?<seq>\d+) (?<hash>[0-9a-f]{64}) (?<at>\S+)$/
+/** One anchor in a piece of text: on a line of its own (an email), quoted (a reply), or inside a JSON log line. */
+export const ANCHOR_LINE = /(?:^|[^\w-])anchor (?<council>[0-9a-f-]{36}) (?<seq>\d+) (?<hash>[0-9a-f]{64}) (?<at>[0-9TZ:.+-]+)/
 
 /** One anchor as a line of plain text: what the email carries, and what `anchor:check` reads back. */
 export function anchorLine(a: Pick<Anchor, 'councilId' | 'seq' | 'rowHash' | 'anchoredAt'>): string {
   return `anchor ${a.councilId} ${a.seq} ${a.rowHash} ${a.anchoredAt}`
 }
 
-/** Every anchor line in a piece of text (an email pasted into a file, a log export), in order. */
+/** Every anchor in a piece of text (emails saved to a file, a function log export), in order. */
 export function readAnchorLines(text: string): { councilId: string; seq: number; rowHash: string; anchoredAt: string }[] {
   const out: { councilId: string; seq: number; rowHash: string; anchoredAt: string }[] = []
   for (const raw of text.split(/\r?\n/)) {
-    const m = ANCHOR_LINE.exec(raw.trim().replace(/^>+\s*/, ''))
+    const m = ANCHOR_LINE.exec(raw)
     if (m?.groups) out.push({ councilId: m.groups.council, seq: Number(m.groups.seq), rowHash: m.groups.hash, anchoredAt: m.groups.at })
   }
   return out
