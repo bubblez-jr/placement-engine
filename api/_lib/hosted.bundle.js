@@ -1054,9 +1054,19 @@ function toErrorBody(e) {
 // server/sync.ts
 var DEFAULT_PAGE_BYTES = 15e5;
 var MIN_PAGE_BYTES = 2e4;
+var MAX_PROPERTIES = 400;
+function checkInventorySize(count2) {
+  if (count2 > MAX_PROPERTIES)
+    throw new ApiError(
+      400,
+      "refused",
+      `This would give your council ${count2} properties. The service holds up to ${MAX_PROPERTIES} for now: every decision keeps a copy of each option, and a longer list would make records too large to send to your screen. Nothing was changed.`
+    );
+}
 var RECORD_OVERHEAD = 200;
 var SEARCH_OVERHEAD = 60;
 var ENVELOPE = 2e3;
+var FORCE_ONE_UP_TO = 64e3;
 var HEX64 = /^[0-9a-f]{64}$/;
 var bad = (message) => {
   throw new ApiError(400, "bad_request", message);
@@ -1117,7 +1127,7 @@ async function pageFor(tx, council, cursor, opts) {
   const baseHash = await sha256Hex(canonicalize(base));
   const sendBase = reset || at.base !== baseHash;
   let left = opts.budget - ENVELOPE - (opts.reserved ?? 0) - (sendBase ? jsonBytes(base) : 0);
-  let items = 0;
+  let items = (opts.reserved ?? 0) > FORCE_ONE_UP_TO ? 1 : 0;
   const sizes = await tx.query(
     `select seq, octet_length(payload) as n from placement.chain_records where council_id = $1 and seq > $2 and seq <= $3 order by seq`,
     [id, at.seq, head.seq]
@@ -6243,9 +6253,13 @@ var ROUTES = {
     permission: "edit_properties",
     heavy: true,
     write: false,
-    run: async (rc, input) => ({
-      result: await cmdPreviewPropertyImport(rc.data, rc.ctx, { text: str(input.text, "text", 3e6), mode: importMode(input) })
-    })
+    run: async (rc, input) => {
+      const mode = importMode(input);
+      const preview = await cmdPreviewPropertyImport(rc.data, rc.ctx, { text: str(input.text, "text", 3e6), mode });
+      const kept = preview.changed.length + preview.unchanged.length;
+      checkInventorySize(mode === "replace" ? preview.added.length + kept : rc.data.properties.length + preview.added.length);
+      return { result: preview };
+    }
   },
   /** Apply exactly what was previewed (worked out again under the lock), and seal it. */
   "import-properties": {
@@ -6259,6 +6273,7 @@ var ROUTES = {
         mode: importMode(input),
         previewSha256: str(input.previewSha256 ?? "", "previewSha256", 64)
       });
+      checkInventorySize(r.data.properties.length);
       return { data: r.data, result: { preview: r.preview, seq: r.record.seq } };
     }
   },

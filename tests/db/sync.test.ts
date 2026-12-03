@@ -255,7 +255,9 @@ describe('a council with a long history: every answer stays under the budget', (
     const sprev = await read(comp, 'supplier-preview', { text: stext })
     await ok(comp, 'import-suppliers', { text: stext, previewSha256: (sprev.body.result as { previewSha256: string }).previewSha256 })
     await ok(comp, 'confirm-availability', { propertyId: 'P01' })
-    await ok(aud, 'export', { req: { format: 'placements_csv', delivery: 'clipboard' } })
+    const csv = await ok(aud, 'export', { req: { format: 'placements_csv', delivery: 'clipboard' } })
+    const csvText = (csv.body.result as { content: string }).content
+    console.log(`placements CSV: ${Buffer.byteLength(csvText)} bytes for ${csvText.trim().split('\n').length - 1} placements`)
     await ok(aud, 'export', { req: { format: 'decision_json', seq, delivery: 'clipboard' } })
     await ok(aud, 'export', { req: { format: 'case_note', seq, delivery: 'clipboard' } })
     await read(off, 'import-household', { text: JSON.stringify({ format: 'placement-household/1', household: hh }) })
@@ -418,6 +420,73 @@ describe('the cursor is a hint, never authority', () => {
     expect(r.body.sync).toEqual(fresh.body.sync)
     expect(r.text).not.toContain(other.marker)
     expect(r.text).not.toContain(other.id)
+  })
+})
+
+describe('what is still bounded by a ceiling rather than paged', () => {
+  it('an inventory over the hosted limit is refused at preview and at import, and nothing changes', async () => {
+    const { MAX_PROPERTIES } = await import('../../server/sync')
+    const C = await h.council('INVENTORY')
+    const b = new Browser(C.by.compliance_officer)
+    await b.load()
+    const one = b.data.properties[0]
+    const many = Array.from({ length: MAX_PROPERTIES + 1 }, (_, i) => ({ ...one, id: `BIG-${i}`, label: `Big ${i}` }))
+    const text = propertiesToCsv(many)
+    const prev = await h.call('import-preview', C.by.compliance_officer.token, { text, mode: 'replace' }, { raw: true })
+    expect(prev.status, prev.text.slice(0, 300)).toBe(400)
+    expect(prev.body.message).toMatch(new RegExp(`${MAX_PROPERTIES + 1} properties.*up to ${MAX_PROPERTIES}`))
+    const add = await h.call(
+      'import-preview',
+      C.by.compliance_officer.token,
+      { text: propertiesToCsv(many.slice(0, MAX_PROPERTIES - 10)), mode: 'add' },
+      { raw: true },
+    )
+    expect(add.status).toBe(400)
+    const fits = propertiesToCsv(many.slice(0, MAX_PROPERTIES))
+    const okPrev = await h.call('import-preview', C.by.compliance_officer.token, { text: fits, mode: 'replace' }, { raw: true })
+    expect(okPrev.status, okPrev.text.slice(0, 300)).toBe(200)
+    // A browser that skips the refused preview and works out the fingerprint itself is refused at the import too.
+    const { cmdPreviewPropertyImport } = await import('../../src/store/commands')
+    const now = new Date().toISOString()
+    const user = { id: C.by.compliance_officer.userId, name: C.by.compliance_officer.name, role: 'compliance_officer' as const, team: 'Placements' }
+    const own = await cmdPreviewPropertyImport(b.data, { user, now, today: today(), hosted: true }, { text, mode: 'replace' })
+    const forced = await b.send('import-properties', { text, mode: 'replace', previewSha256: own.previewSha256 })
+    expect(forced.status, forced.text.slice(0, 300)).toBe(400)
+    expect(forced.body.code).toBe('refused')
+    await b.refresh()
+    expect(b.data.properties.length).toBe(26)
+    const applied = await b.send('import-properties', {
+      text: fits,
+      mode: 'replace',
+      previewSha256: (okPrev.body.result as { previewSha256: string }).previewSha256,
+    })
+    expect(applied.status, applied.text.slice(0, 300)).toBe(200)
+    expect(b.data.properties.length).toBe(MAX_PROPERTIES)
+    await expectSameAsServer(b)
+  })
+})
+
+describe('a large result is not joined by a record that does not fit', () => {
+  it('an export’s answer carries the content alone when it is large; the records it lacks follow page by page', async () => {
+    const b = new Browser(L.by.auditor, 50_000)
+    await b.load()
+    const w = new Browser(L.by.officer2)
+    await w.load()
+    const s = await w.send('search', { household: household() })
+    const found = w.data.searches.find(x => x.id === (s.body.result as { searchId: string }).searchId)!
+    expect((await w.send('decide', { searchId: found.id, input: decideInput(found, found.recommendedId), review: review() })).status).toBe(200)
+    const seq = b.data.chain.find(r => r.snapshot.schema === 'placement-decision/2')!.seq
+    b.answers = []
+    const r = await b.send('export', { req: { format: 'decision_json', seq, delivery: 'clipboard' } })
+    expect(r.status).toBe(200)
+    const first = b.answers[0]
+    const content = Buffer.byteLength(JSON.stringify((r.body.result as { content: string }).content))
+    expect(content).toBeGreaterThan(64_000)
+    expect(first.sync!.chain).toHaveLength(0)
+    expect(first.sync!.more).toBe(true)
+    expect(first.bytes).toBeLessThan(content + 5_000)
+    expect(b.answers.length).toBeGreaterThan(1)
+    await expectSameAsServer(b)
   })
 })
 

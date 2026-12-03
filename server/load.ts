@@ -5,6 +5,7 @@ import type { ImportPreview } from '../src/engine/referenceImport'
 import { cmdApplyPropertyImport, cmdApplySupplierImport, cmdPreviewPropertyImport, cmdPreviewSupplierImport, type CommandCtx } from '../src/store/commands'
 import { asCaller, type Db } from './db'
 import { councilRow, loadCouncil, memberRow, persistChange, staffUser } from './state'
+import { checkInventorySize } from './sync'
 
 // Loading a council's first data set (or any later one) from files, for
 // scripts/load-council-data.mjs. It runs exactly the path an import from the
@@ -58,6 +59,7 @@ export async function loadReferenceData(db: Db, input: LoadInput): Promise<LoadR
       out.properties = await cmdPreviewPropertyImport(data, ctx, { text: input.propertiesCsv, mode: input.mode })
       if (input.apply && out.properties.refused.length === 0) {
         const r = await cmdApplyPropertyImport(data, ctx, { text: input.propertiesCsv, mode: input.mode, previewSha256: out.properties.previewSha256 })
+        checkInventorySize(r.data.properties.length)
         data = r.data
         out.sealed.push(r.record.seq)
       }

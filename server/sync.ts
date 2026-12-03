@@ -20,11 +20,30 @@ export const DEFAULT_PAGE_BYTES = 1_500_000
 /** The smallest budget a local run may set (to exercise paging); production always uses the default. */
 export const MIN_PAGE_BYTES = 20_000
 
+/**
+ * The most properties a council holds in hosted mode, for now. Every search and every decision record keeps every
+ * option (about 6.6 KB and 7.8 KB per property, measured), and a record is sent whole: at 400 properties a decision
+ * record is about 3.1 MB, under Vercel's 4.5 MB response limit with room for the rest of the answer; at about 520 it
+ * would pass 4 MB and could not be sent at all. Imports that would go over are refused, before anything is saved.
+ */
+export const MAX_PROPERTIES = 400
+
+export function checkInventorySize(count: number): void {
+  if (count > MAX_PROPERTIES)
+    throw new ApiError(
+      400,
+      'refused',
+      `This would give your council ${count} properties. The service holds up to ${MAX_PROPERTIES} for now: every decision keeps a copy of each option, and a longer list would make records too large to send to your screen. Nothing was changed.`,
+    )
+}
+
 /** What a record adds to the answer besides its payload: the field names, the seq and two hashes. */
 const RECORD_OVERHEAD = 200
 const SEARCH_OVERHEAD = 60
 /** The envelope: ok, result wrapper, revision, council, head, flags. */
 const ENVELOPE = 2_000
+/** A result larger than this (an export's content) is not joined by a record that does not fit. */
+const FORCE_ONE_UP_TO = 64_000
 
 const HEX64 = /^[0-9a-f]{64}$/
 
@@ -112,7 +131,9 @@ export async function pageFor(
   const baseHash = await sha256Hex(canonicalize(base))
   const sendBase = reset || at.base !== baseHash
   let left = opts.budget - ENVELOPE - (opts.reserved ?? 0) - (sendBase ? jsonBytes(base) : 0)
-  let items = 0
+  // At least one whole item, so a record larger than the budget still gets through: unless the command's own result is
+  // already large (an export), when this answer carries the result alone and the browser fetches the rest page by page.
+  let items = (opts.reserved ?? 0) > FORCE_ONE_UP_TO ? 1 : 0
 
   // The chain: lengths first (cheap: Postgres knows a text's length without reading it), then whole records that fit.
   const sizes = await tx.query<{ seq: number; n: number }>(
