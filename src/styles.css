@@ -288,14 +288,18 @@ body {
     border-radius: 8px;
     padding: 0.4rem 0.65rem;
     font: inherit;
-    transition:
-      border-color 120ms ease,
-      box-shadow 120ms ease;
+    transition: border-color 120ms ease;
   }
-  .input:focus {
+  .input:focus,
+  .input:focus-within {
     border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  /* A date box's calendar button takes focus on its own (Chromium): ring it too. */
+  .input::-webkit-calendar-picker-indicator:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
   }
   .chip {
     display: inline-flex;

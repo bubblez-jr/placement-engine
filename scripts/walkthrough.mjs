@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url'
 import { extname, join, resolve } from 'node:path'
 import { siteHeaders, watchCsp } from './lib/site-headers.mjs'
 import { axeCheck, axeSummary } from './lib/axe.mjs'
+import { focusKept, tabTo } from './lib/keyboard.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
 const url = process.argv[2] ?? pathToFileURL(resolve('dist-demo/index.html')).href
@@ -1232,6 +1233,83 @@ await dk.click('#export-csv-copy')
 await dk.waitForSelector('#export-csv-status')
 await dk.locator('#export-placements').screenshot({ path: out('85-export-dark.png') })
 
+// ---------- Keyboard only (D.2) ----------
+// The main journey with the keyboard alone: sign in, a new placement with its errors corrected, decide, a placement step,
+// complete a task. Every Tab stop must show where focus is; focus is never dropped after an action.
+const kb = { stops: 0, invisible: [], lost: [] }
+{
+  const { page: k } = await open({ viewport: { width: 1360, height: 900 } }, 'keyboard')
+  await k.goto(url)
+  await k.waitForSelector('text=Demo sign-in, not security')
+  await tabTo(k, '#signin-u-ta-1', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('nav[aria-label="Main"]')
+  await tabTo(k, '#nav-new', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('#caseRef')
+  await tabTo(k, 'button[type="submit"]', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('#error-summary')
+  expect('keyboardErrorSummaryFocused', (await focusedId(k)) === 'error-summary')
+  await tabTo(k, '#error-summary a[href="#caseRef"]', kb)
+  await k.keyboard.press('Enter')
+  expect('keyboardSummaryLinkMovesFocus', (await focusedId(k)) === 'caseRef')
+  await k.keyboard.type('HN-26-0950')
+  await tabTo(k, '#age-a1', kb)
+  await k.keyboard.type('41')
+  await tabTo(k, 'button[type="submit"]', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('text=Placement options')
+  await focusKept(k, kb, 'the search')
+  await tabTo(k, 'button:has-text("Review and record decision")', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('text=Record the placement decision')
+  await focusKept(k, kb, 'opening the decision')
+  // Consent is asked only where the placement needs it (it does not for this household); answered by keyboard if shown.
+  if (await k.locator('#consent-status').count()) {
+    await tabTo(k, '#consent-status', kb)
+    await k.keyboard.press('Space')
+    await tabTo(k, '#consent-givenBy', kb)
+    await k.keyboard.press('ArrowDown')
+    await tabTo(k, '#consent-method', kb)
+    await k.keyboard.press('Space')
+  }
+  await tabTo(k, '#confirm', kb)
+  await k.keyboard.press('Space')
+  await tabTo(k, 'button[type="submit"]:has-text("Record decision")', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('#placement')
+  expect('keyboardDecisionRecorded', await k.locator('#placement li[aria-current="step"]:has-text("Held")').isVisible())
+  await focusKept(k, kb, 'recording the decision')
+  await tabTo(k, '#act-confirm_provider', kb)
+  await k.keyboard.press('Enter')
+  await tabTo(k, '#pl-contactName', kb)
+  await k.keyboard.type('Mo Patel, Northside Lettings')
+  await tabTo(k, '#pl-providerReference', kb)
+  await k.keyboard.type('NL-KB-01')
+  await tabTo(k, '#placement-step button[type="submit"]', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('#placement li[aria-current="step"]:has-text("Provider confirmed")')
+  expect('keyboardPlacementStep', true)
+  await focusKept(k, kb, 'the placement step')
+  await tabTo(k, '#nav-tasks', kb, { back: true })
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('[data-task] button[data-action="complete"]')
+  await tabTo(k, '[data-task] button[data-action="complete"]', kb)
+  await k.keyboard.press('Enter')
+  await tabTo(k, '#task-evidence', kb)
+  await k.keyboard.type('Done by keyboard: checked with the provider by phone.')
+  await tabTo(k, '#task-reference', kb)
+  await k.keyboard.type('KB-1')
+  await tabTo(k, '#task-form button[type="submit"]', kb)
+  await k.keyboard.press('Enter')
+  await k.waitForSelector('text=/Task done\\. Sealed as record #\\d+/')
+  expect('keyboardTaskCompleted', true)
+  await focusKept(k, kb, 'completing the task')
+  expect('keyboardFocusAlwaysVisible', kb.invisible.length === 0)
+  expect('keyboardFocusNeverLost', kb.lost.length === 0)
+}
+
 await browser.close()
 server.close()
 const failed = Object.entries(checks)
@@ -1244,6 +1322,7 @@ console.log(
       errors,
       cspViolations,
       accessibility: axeSummary(axeFound),
+      keyboard: { tabStops: kb.stops, focusNotVisible: [...new Set(kb.invisible)], focusLost: kb.lost },
       simulatedNetworkFailures: simulatedFailures.length,
       checksPassed: Object.keys(checks).length - failed.length,
       checksFailed: failed,

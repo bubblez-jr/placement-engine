@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useSession, useUser } from './auth/session'
 import { check, ROLE_LABEL } from './engine/permissions'
 import { countsText, isMine, taskCounts } from './engine/tasks'
@@ -128,6 +128,24 @@ export interface ShellExtras {
 export function Shell({ extras = {} }: { extras?: ShellExtras }) {
   const { route, go } = useNav()
   useScrollRegions()
+  // A new screen: unless the screen itself put focus somewhere in it (an error summary, say), focus moves to its heading,
+  // so a keyboard or screen-reader user starts at the top of what changed instead of at the top of the page.
+  const mainRef = useRef<HTMLElement>(null)
+  const routeKey = JSON.stringify(route)
+  const firstScreen = useRef(true)
+  useEffect(() => {
+    if (firstScreen.current) {
+      firstScreen.current = false
+      return
+    }
+    const main = mainRef.current
+    const active = document.activeElement
+    if (!main || (active && active !== document.body && main.contains(active))) return
+    const h1 = main.querySelector<HTMLElement>('h1')
+    if (!h1) return
+    h1.tabIndex = -1
+    h1.focus({ preventScroll: true })
+  }, [routeKey])
   const { activeRuleset, tasks } = useApp()
   const user = useUser()
   const { auth } = useSession()
@@ -217,7 +235,7 @@ export function Shell({ extras = {} }: { extras?: ShellExtras }) {
         </aside>
       </div>
       <div className="min-w-0" style={{ paddingLeft: 'max(16px, env(safe-area-inset-left, 0px))', paddingRight: 'max(16px, env(safe-area-inset-right, 0px))' }}>
-        <main className="mx-auto max-w-[1200px] py-6 lg:px-4 lg:py-8">
+        <main ref={mainRef} className="mx-auto max-w-[1200px] py-6 lg:px-4 lg:py-8">
           <Screen route={route} extras={extras} />
         </main>
         <footer className="mx-auto flex max-w-[1200px] flex-wrap justify-between gap-2 border-t border-rule py-4 text-xs text-faint lg:px-4">

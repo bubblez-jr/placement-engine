@@ -346,6 +346,10 @@ export function PlacementActions({ p }: { p: Placement }) {
   const [saved, setDone] = useState<{ seq: number; text: string } | null>(null)
   // A "saved" line shows only while its record is the latest about this placement.
   const done = saved && saved.seq === latestRecordSeq(p) ? saved.text : null
+  // The step's form closes once it is saved, taking focus with it: focus moves to the line saying it was saved.
+  useEffect(() => {
+    if (done) document.getElementById('placement-actions-saved')?.focus()
+  }, [done])
   const allowed = check(user, 'act_on_placement')
   const actions = nextActions(p)
   const set = (patch: Partial<TransitionInput>) => setV(x => ({ ...x, ...patch }))
@@ -355,7 +359,7 @@ export function PlacementActions({ p }: { p: Placement }) {
     return (
       <div className="grid gap-1">
         {done && (
-          <p role="status" className="text-sm text-good" id="placement-actions-saved">
+          <p role="status" tabIndex={-1} className="text-sm text-good" id="placement-actions-saved">
             {done}
           </p>
         )}
@@ -401,7 +405,7 @@ export function PlacementActions({ p }: { p: Placement }) {
         </p>
       )}
       {done && (
-        <p role="status" className="text-sm text-good" id="placement-actions-saved">
+        <p role="status" tabIndex={-1} className="text-sm text-good" id="placement-actions-saved">
           {done}
         </p>
       )}
@@ -410,7 +414,11 @@ export function PlacementActions({ p }: { p: Placement }) {
           key={open}
           id="placement-step"
           submitLabel={ACTION_LABEL[open]}
-          onCancel={() => setOpen(null)}
+          onCancel={() => {
+            const back = open
+            setOpen(null)
+            requestAnimationFrame(() => document.getElementById(`act-${back}`)?.focus())
+          }}
           validate={() => {
             const own = validateTransition(p, input, now)
             return open === 'check_in' && !own.length ? validateTransferMoveIn(source, (input.checkedInOn ?? '').trim()) : own
@@ -992,8 +1000,25 @@ export function TaskList({ tasks, showCase = true, empty: emptyText }: { tasks: 
   const [to, setTo] = useState('')
   const [note, setNote] = useState('')
   const [flash, setFlash] = useState<string | null>(null)
+  const statusRef = useRef<HTMLParagraphElement>(null)
+  // The button that was pressed goes with its form (or with the task), so focus moves to the message saying what happened.
+  useEffect(() => {
+    if (flash) statusRef.current?.focus()
+  }, [flash])
   const choices = taskOwnerChoices(data)
-  if (tasks.length === 0) return <p className="px-4 py-4 text-sm text-muted sm:px-5">{emptyText}</p>
+  // Always in the page, so screen readers announce the message when it appears, even when the last task has just gone.
+  const status = (
+    <p ref={statusRef} tabIndex={-1} role="status" id="task-status" className={flash ? 'px-4 py-2 text-sm text-good sm:px-5' : 'sr-only'}>
+      {flash}
+    </p>
+  )
+  if (tasks.length === 0)
+    return (
+      <>
+        {status}
+        <p className="px-4 py-4 text-sm text-muted sm:px-5">{emptyText}</p>
+      </>
+    )
   const begin = (id: string, mode: 'complete' | 'reassign' | 'cancel') => {
     setOpen({ id, mode })
     setEvidence('')
@@ -1005,10 +1030,7 @@ export function TaskList({ tasks, showCase = true, empty: emptyText }: { tasks: 
   const propLabel = (id?: string) => data.properties.find(p => p.id === id)?.label
   return (
     <>
-      {/* Always in the page, so screen readers announce the message when it appears. */}
-      <p role="status" className={flash ? 'px-4 py-2 text-sm text-good sm:px-5' : 'sr-only'}>
-        {flash}
-      </p>
+      {status}
       <ul className="divide-y divide-[var(--rule)]">
         {tasks.map(t => {
           const ownerCtx = t.owner.kind === 'user' ? { taskOwnerUserId: t.owner.userId } : { taskOwnerRole: t.owner.role }
