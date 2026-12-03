@@ -23,6 +23,8 @@ export class SignedOutError extends Error {
 /** The server refused because the council's data moved on since this screen was loaded. */
 export interface StaleFlag {
   stale?: boolean
+  /** Too many requests: seconds the server asked us to wait (429 with Retry-After) */
+  retryAfter?: number
 }
 
 interface ErrorBody {
@@ -50,12 +52,22 @@ export function errorFrom(op: string, body: ErrorBody | null, status: number, pe
 }
 
 export interface ApiClient {
-  call<T>(op: string, opts?: { input?: unknown; method?: 'GET' | 'POST'; query?: Record<string, string>; basis?: number; permission?: Action }): Promise<T>
+  call<T>(op: string, opts?: CallOpts): Promise<T>
+}
+
+export interface CallOpts {
+  input?: unknown
+  method?: 'GET' | 'POST'
+  query?: Record<string, string>
+  basis?: number
+  permission?: Action
+  /** What the browser holds of the council's state (src/hosted/sync.ts): a command answers with what it lacks */
+  have?: unknown
 }
 
 export function apiClient(getToken: () => Promise<string | null>, f: typeof fetch = (...a) => window.fetch(...a)): ApiClient {
   return {
-    async call<T>(op: string, opts: { input?: unknown; method?: 'GET' | 'POST'; query?: Record<string, string>; basis?: number; permission?: Action } = {}) {
+    async call<T>(op: string, opts: CallOpts = {}) {
       const token = await getToken()
       if (!token) throw new SignedOutError('no_token', 'Sign in first.')
       const method = opts.method ?? 'POST'
@@ -65,7 +77,14 @@ export function apiClient(getToken: () => Promise<string | null>, f: typeof fetc
         res = await f(`${API_BASE}/api/v1?${q}`, {
           method,
           headers: { Authorization: `Bearer ${token}`, ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
-          body: method === 'POST' ? JSON.stringify({ input: opts.input ?? {}, ...(opts.basis !== undefined ? { basis: opts.basis } : {}) }) : undefined,
+          body:
+            method === 'POST'
+              ? JSON.stringify({
+                  input: opts.input ?? {},
+                  ...(opts.basis !== undefined ? { basis: opts.basis } : {}),
+                  ...(opts.have ? { have: opts.have } : {}),
+                })
+              : undefined,
           cache: 'no-store',
         })
       } catch {
@@ -77,7 +96,11 @@ export function apiClient(getToken: () => Promise<string | null>, f: typeof fetc
       } catch {
         body = null
       }
-      if (!res.ok || !(body as { ok?: boolean } | null)?.ok) throw errorFrom(op, body as ErrorBody | null, res.status, opts.permission)
+      if (!res.ok || !(body as { ok?: boolean } | null)?.ok) {
+        const e = errorFrom(op, body as ErrorBody | null, res.status, opts.permission)
+        if (res.status === 429) e.retryAfter = Math.min(60, Math.max(1, Number(res.headers.get('retry-after')) || 5))
+        throw e
+      }
       return body as T
     },
   }

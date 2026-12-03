@@ -3,7 +3,8 @@ import { propertiesToCsv } from '../../src/data/csv'
 import type { StaffRole } from '../../src/engine/types'
 import type { AppData } from '../../src/store/data'
 import { ROUTES, type RouteName } from '../../server/routes'
-import { harness, type ApiReply, type Harness, type Member, type TestCouncil } from './harness'
+import type { Cursor } from '../../src/hosted/sync'
+import { harness, type ApiReply, type CallOptions, type Harness, type Member, type TestCouncil } from './harness'
 import { decided, household, moveIn, search, stateOf, today } from './flows'
 
 // B.3: council B's data must be out of reach of every member of council A,
@@ -74,7 +75,20 @@ const leaks = (r: ApiReply) =>
     r.text.includes(x),
   )
 
-type Attack = { as: StaffRole; input: () => Record<string, unknown> | Promise<Record<string, unknown>>; expect: (r: ApiReply) => void }
+type Attack = {
+  as: StaffRole
+  input: () => Record<string, unknown> | Promise<Record<string, unknown>>
+  expect: (r: ApiReply) => void
+  /** Call options: B's cursor sent as if A's browser held B's chain */
+  opts?: () => CallOptions
+}
+
+/** What a browser holding B's state would send: B's last record and hash, a search order B has. A cursor is a hint; for A it must start again from nothing. */
+const bCursor = (): Cursor => ({ seq: bOnly.lastSeq, hash: bState.chain[bState.chain.length - 1].rowHash, searches: 1, base: 'a'.repeat(64) })
+const freshStart = (r: ApiReply) => {
+  expect(r.status, r.text).toBe(200)
+  expect(r.pages![0].sync!.reset).toBe(true)
+}
 
 const refused = (r: ApiReply) => expect([400, 403, 404, 409, 422], r.text).toContain(r.status)
 const ownCouncilOnly = (r: ApiReply) => expect(r.status, r.text).toBe(200)
@@ -82,7 +96,11 @@ const ownCouncilOnly = (r: ApiReply) => expect(r.status, r.text).toBe(200)
 /** Each route, attacked with B's ids by the member of A most able to use it. */
 const ATTACKS: Record<RouteName, Attack[]> = {
   session: [{ as: 'admin', input: () => ({}), expect: ownCouncilOnly }],
-  state: [{ as: 'auditor', input: () => ({}), expect: ownCouncilOnly }],
+  state: [
+    { as: 'auditor', input: () => ({}), expect: ownCouncilOnly },
+    // B's cursor: the same answer as no cursor (a fresh start of A), so it reveals nothing about B's chain.
+    { as: 'auditor', input: () => ({}), opts: () => ({ have: bCursor() }), expect: freshStart },
+  ],
   travel: [{ as: 'ta_officer', input: () => ({}), expect: ownCouncilOnly }],
   'my-reminders': [{ as: 'team_manager', input: () => ({}), expect: ownCouncilOnly }],
   search: [
@@ -182,6 +200,8 @@ const ATTACKS: Record<RouteName, Attack[]> = {
   'confirm-availability': [
     { as: 'compliance_officer', input: () => ({ propertyId: bOnly.propertyId }), expect: refused },
     { as: 'compliance_officer', input: () => ({ propertyId: 'P01' }), expect: ownCouncilOnly },
+    // A command carrying B's cursor: A's change, answered with a fresh start of A's own state.
+    { as: 'compliance_officer', input: () => ({ propertyId: 'P01' }), opts: () => ({ have: bCursor() }), expect: freshStart },
   ],
   export: [
     { as: 'auditor', input: () => ({ req: { format: 'decision_json', seq: bOnly.lastSeq, delivery: 'clipboard' } }), expect: refused },
@@ -216,7 +236,7 @@ describe('B.3 separation of councils, route by route', () => {
     for (const [op, attacks] of Object.entries(ATTACKS) as [RouteName, Attack[]][]) {
       for (const a of attacks) {
         const member = A.by[a.as] as Member
-        const r = await h.call(op, member.token, await a.input())
+        const r = await h.call(op, member.token, await a.input(), a.opts?.())
         calls++
         expect(leaks(r), `${op} as ${a.as}: ${r.text.slice(0, 400)}`).toEqual([])
         a.expect(r)

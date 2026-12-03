@@ -281,103 +281,46 @@ function failedAuthCounter(perMinute) {
   };
 }
 
-// server/config.ts
-function appUrlOf(env) {
-  const set = (env.APP_URL ?? "").trim().replace(/\/+$/, "");
-  if (/^https:\/\/[^/\s]+$/.test(set) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(set)) return set;
-  const prod = (env.VERCEL_PROJECT_PRODUCTION_URL ?? "").trim();
-  return prod ? `https://${prod}` : "https://placement.example (APP_URL is not set)";
-}
-var EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/;
-function limit(env, name, fallback, max) {
-  const v = Number((env[name] ?? "").trim() || NaN);
-  return Number.isInteger(v) && v >= 1 && v <= max ? v : fallback;
-}
-function readConfig(env) {
-  const missing = [];
-  const databaseUrl = (env.DATABASE_URL ?? "").trim();
-  const supabaseUrl = (env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
-  if (!databaseUrl) missing.push("DATABASE_URL");
-  if (!supabaseUrl) missing.push("SUPABASE_URL");
-  if (supabaseUrl && !/^https?:\/\/[^/]+$/.test(supabaseUrl)) missing.push("SUPABASE_URL (not a plain https://\u2026 origin)");
-  if (supabaseUrl.startsWith("http://") && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(supabaseUrl)) missing.push("SUPABASE_URL (must be https)");
-  if (missing.length) return { ok: false, missing };
-  const deployed = env.VERCEL_ENV === "production" || env.VERCEL_ENV === "preview";
-  const idle = Number(env.HOSTED_IDLE_MINUTES ?? "30");
-  return {
-    ok: true,
-    config: {
-      databaseUrl,
-      supabaseUrl,
-      issuer: `${supabaseUrl}/auth/v1`,
-      audience: (env.SUPABASE_JWT_AUDIENCE ?? "authenticated").trim() || "authenticated",
-      jwksUrl: `${supabaseUrl}/auth/v1/.well-known/jwks.json`,
-      serviceRoleKey: (env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim() || null,
-      // Never honoured on a Vercel deployment, whatever the variable says.
-      allowNoMfa: !deployed && env.AUTH_ALLOW_NO_MFA === "1",
-      cronSecret: (env.CRON_SECRET ?? "").trim() || null,
-      idleMinutes: Number.isFinite(idle) && idle >= 5 && idle <= 240 ? Math.round(idle) : 30,
-      resendApiKey: (env.RESEND_API_KEY ?? "").trim() || null,
-      emailFrom: (env.REMINDER_EMAIL_FROM ?? "").trim() || null,
-      appUrl: appUrlOf(env),
-      resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? "").trim()) ? env.RESEND_API_URL.trim() : null,
-      rateLimits: {
-        memberPerMinute: limit(env, "RATE_LIMIT_MEMBER_PER_MINUTE", DEFAULT_LIMITS.memberPerMinute, 1e5),
-        addressPerMinute: limit(env, "RATE_LIMIT_ADDRESS_PER_MINUTE", DEFAULT_LIMITS.addressPerMinute, 1e5),
-        heavyPerMinute: limit(env, "RATE_LIMIT_HEAVY_PER_MINUTE", DEFAULT_LIMITS.heavyPerMinute, 1e5),
-        failedAuthPerMinute: limit(env, "RATE_LIMIT_FAILED_SIGNIN_PER_MINUTE", DEFAULT_LIMITS.failedAuthPerMinute, 1e5)
-      },
-      anchorEmailTo: (env.ANCHOR_EMAIL_TO ?? "").split(",").map((x) => x.trim()).filter((x) => EMAIL.test(x) && x.length <= 320).slice(0, 5)
-    }
-  };
+// src/audit/canonical.ts
+function canonicalize(value) {
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("canonicalize: non-finite number");
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => v === void 0 ? "null" : canonicalize(v)).join(",")}]`;
+  if (typeof value === "object") {
+    const obj2 = value;
+    const keys = Object.keys(obj2).filter((k) => obj2[k] !== void 0).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalize(obj2[k])}`).join(",")}}`;
+  }
+  throw new Error(`canonicalize: unsupported type ${typeof value}`);
 }
 
-// server/db.ts
-import pg from "pg";
-var MisconfiguredError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "MisconfiguredError";
-  }
-};
-var checked = /* @__PURE__ */ new WeakSet();
-async function checkConnection(client) {
-  if (checked.has(client)) return;
-  const r = await client.query(
-    `select session_user as who, (r.rolsuper or r.rolbypassrls) as strong, r.rolinherit as inherits from pg_roles r where r.rolname = session_user`
-  );
-  const row = r.rows[0];
-  if (!row || row.strong)
-    throw new MisconfiguredError("The API database connection must not be a superuser or bypass row-level security: connect as placement_api.");
-  if (row.inherits)
-    throw new MisconfiguredError("The API database role must be NOINHERIT, so it holds no privileges outside a transaction: connect as placement_api.");
-  checked.add(client);
+// src/audit/hash.ts
+async function sha256Hex(text) {
+  return sha256BytesHex(new TextEncoder().encode(text));
 }
-function createDb(connectionString, max = 3) {
-  const pool = new pg.Pool({ connectionString, max, idleTimeoutMillis: 1e4, connectionTimeoutMillis: 8e3, application_name: "placement-api" });
-  pool.on("error", () => void 0);
-  return pool;
+async function sha256BytesHex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function asCaller(db, caller, fn) {
-  const client = await db.connect();
-  let open = false;
-  try {
-    await checkConnection(client);
-    await client.query(caller.write ? "begin isolation level read committed" : "begin isolation level repeatable read read only");
-    open = true;
-    await client.query("set local role placement_app");
-    await client.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(caller.claims)]);
-    const out = await fn(client);
-    await client.query("commit");
-    open = false;
-    return out;
-  } catch (e) {
-    if (open) await client.query("rollback").catch(() => void 0);
-    throw e;
-  } finally {
-    client.release();
-  }
+
+// src/audit/chain.ts
+var GENESIS = "0".repeat(64);
+async function hashRow(seq, prevHash, snapshot) {
+  return sha256Hex(`${seq}|${prevHash}|${canonicalize(snapshot)}`);
 }
+async function appendRecord(chain, snapshot) {
+  const prev = chain[chain.length - 1];
+  const seq = prev ? prev.seq + 1 : 1;
+  const prevHash = prev ? prev.rowHash : GENESIS;
+  return { seq, prevHash, rowHash: await hashRow(seq, prevHash, snapshot), snapshot };
+}
+
+// src/hosted/sync.ts
+var RECENT_SEARCHES = 40;
 
 // src/engine/occupancy.ts
 function occupancyOf(placements, now) {
@@ -654,23 +597,6 @@ function validateHousehold(h, today, context = {}) {
   return issues;
 }
 
-// src/audit/canonical.ts
-function canonicalize(value) {
-  if (value === null) return "null";
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new Error("canonicalize: non-finite number");
-    return JSON.stringify(value);
-  }
-  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((v) => v === void 0 ? "null" : canonicalize(v)).join(",")}]`;
-  if (typeof value === "object") {
-    const obj2 = value;
-    const keys = Object.keys(obj2).filter((k) => obj2[k] !== void 0).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalize(obj2[k])}`).join(",")}}`;
-  }
-  throw new Error(`canonicalize: unsupported type ${typeof value}`);
-}
-
 // src/engine/inventory.ts
 function applyImport(current, incoming, mode) {
   const ids = new Set(incoming.map((p) => p.id));
@@ -859,6 +785,53 @@ function rulesetChanges(before, after) {
   return out.length ? out : ["No change to the rules (a new signed version of the same rules)"];
 }
 
+// server/db.ts
+import pg from "pg";
+var MisconfiguredError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "MisconfiguredError";
+  }
+};
+var checked = /* @__PURE__ */ new WeakSet();
+async function checkConnection(client) {
+  if (checked.has(client)) return;
+  const r = await client.query(
+    `select session_user as who, (r.rolsuper or r.rolbypassrls) as strong, r.rolinherit as inherits from pg_roles r where r.rolname = session_user`
+  );
+  const row = r.rows[0];
+  if (!row || row.strong)
+    throw new MisconfiguredError("The API database connection must not be a superuser or bypass row-level security: connect as placement_api.");
+  if (row.inherits)
+    throw new MisconfiguredError("The API database role must be NOINHERIT, so it holds no privileges outside a transaction: connect as placement_api.");
+  checked.add(client);
+}
+function createDb(connectionString, max = 3) {
+  const pool = new pg.Pool({ connectionString, max, idleTimeoutMillis: 1e4, connectionTimeoutMillis: 8e3, application_name: "placement-api" });
+  pool.on("error", () => void 0);
+  return pool;
+}
+async function asCaller(db, caller, fn) {
+  const client = await db.connect();
+  let open = false;
+  try {
+    await checkConnection(client);
+    await client.query(caller.write ? "begin isolation level read committed" : "begin isolation level repeatable read read only");
+    open = true;
+    await client.query("set local role placement_app");
+    await client.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(caller.claims)]);
+    const out = await fn(client);
+    await client.query("commit");
+    open = false;
+    return out;
+  } catch (e) {
+    if (open) await client.query("rollback").catch(() => void 0);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 // server/staff.ts
 var StaffAdminError = class extends Error {
   constructor(message) {
@@ -897,7 +870,6 @@ function supabaseStaffAdmin(opts) {
 }
 
 // server/state.ts
-var RECENT_SEARCHES = 40;
 var StateError = class extends Error {
   constructor(message) {
     super(message);
@@ -954,7 +926,7 @@ async function loadCouncil(tx, council, opts = {}) {
   const properties = await tx.query(`select body::text as body from placement.properties where council_id = $1 order by id`, [id]);
   const suppliers = await tx.query(`select body::text as body from placement.suppliers where council_id = $1 order by id`, [id]);
   const recent = await tx.query(
-    `select id, body::text as body from placement.searches where council_id = $1 and (id = any($3::text[]) or id in (select id from placement.searches where council_id = $1 order by created_at desc, id desc limit $2)) order by created_at desc, id desc`,
+    `select id, body::text as body from placement.searches where council_id = $1 and (id = any($3::text[]) or id in (select id from placement.searches where council_id = $1 order by ord desc limit $2)) order by ord desc`,
     [id, RECENT_SEARCHES, opts.searchIds ?? []]
   );
   const chain = await tx.query(
@@ -1079,25 +1051,186 @@ function toErrorBody(e) {
   return { status: 500, body: { ok: false, code: "server_error", message: "Something went wrong on the server. Nothing was saved." } };
 }
 
-// src/audit/hash.ts
-async function sha256Hex(text) {
-  return sha256BytesHex(new TextEncoder().encode(text));
+// server/sync.ts
+var DEFAULT_PAGE_BYTES = 15e5;
+var MIN_PAGE_BYTES = 2e4;
+var RECORD_OVERHEAD = 200;
+var SEARCH_OVERHEAD = 60;
+var ENVELOPE = 2e3;
+var HEX64 = /^[0-9a-f]{64}$/;
+var bad = (message) => {
+  throw new ApiError(400, "bad_request", message);
+};
+function whole(v, name) {
+  const n = typeof v === "string" && /^\d{1,10}$/.test(v) ? Number(v) : v;
+  return Number.isInteger(n) && n >= 0 && n < 2 ** 31 ? n : bad(`${name} must be a record number.`);
 }
-async function sha256BytesHex(bytes) {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function parseCursor(v) {
+  if (v === void 0 || v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) return bad("have must be an object.");
+  const o = v;
+  const seq = whole(o.seq, "seq");
+  const hash = typeof o.hash === "string" && HEX64.test(o.hash) ? o.hash : bad("hash must be a record hash.");
+  const searches = whole(o.searches ?? 0, "searches");
+  const base = o.base === void 0 || o.base === "" ? "" : typeof o.base === "string" && HEX64.test(o.base) ? o.base : bad("base must be a fingerprint.");
+  return { seq, hash, searches, base };
+}
+function cursorFromQuery(q) {
+  if (!q.has("seq") && !q.has("hash")) return null;
+  return parseCursor({ seq: q.get("seq"), hash: q.get("hash"), searches: q.get("searches") ?? "0", base: q.get("base") ?? "" });
+}
+var jsonBytes = (v) => Buffer.byteLength(JSON.stringify(v) ?? "");
+async function loadBase(tx, council) {
+  const id = council.id;
+  const rulesets = await tx.query(`select body from placement.policy_versions where council_id = $1 order by ord`, [id]);
+  const properties = await tx.query(`select body::text as body from placement.properties where council_id = $1 order by id`, [id]);
+  const suppliers = await tx.query(`select body::text as body from placement.suppliers where council_id = $1 order by id`, [id]);
+  const staff = await tx.query(`select user_id, name, role, team from placement.members where council_id = $1 and active order by name, user_id`, [id]);
+  const rs = rulesets.rows.map((r) => JSON.parse(r.body));
+  if (rs.length === 0) throw new StateError("This council has no policy version yet: create it with scripts/create-council.ts.");
+  return {
+    seededAt: council.createdAt,
+    rulesets: rs,
+    activeVersion: council.activePolicyVersion ?? rs[rs.length - 1].version,
+    properties: properties.rows.map((r) => JSON.parse(r.body)),
+    propertiesVersion: council.propertiesVersion,
+    suppliers: suppliers.rows.map((r) => JSON.parse(r.body)),
+    staff: staff.rows.map((m) => staffUser({ userId: m.user_id, name: m.name, role: m.role, team: m.team }))
+  };
+}
+async function pageFor(tx, council, cursor, opts) {
+  const id = council.id;
+  let from = cursor;
+  if (from && from.seq > 0) {
+    const r = await tx.query(`select row_hash from placement.chain_records where council_id = $1 and seq = $2`, [id, from.seq]);
+    if (r.rows[0]?.row_hash !== from.hash) from = null;
+  } else if (from && from.hash !== GENESIS) from = null;
+  if (from && from.searches > 0) {
+    const r = await tx.query(`select 1 from placement.searches where council_id = $1 and ord = $2`, [id, from.searches]);
+    if (!r.rowCount) from = null;
+  }
+  const reset = from === null;
+  const at = from ?? { seq: 0, hash: GENESIS, searches: 0, base: "" };
+  const headRow = await tx.query(`select seq, row_hash from placement.chain_heads where council_id = $1`, [id]);
+  const head = { seq: Number(headRow.rows[0]?.seq ?? 0), hash: headRow.rows[0]?.row_hash ?? GENESIS };
+  const base = await loadBase(tx, council);
+  const baseHash = await sha256Hex(canonicalize(base));
+  const sendBase = reset || at.base !== baseHash;
+  let left = opts.budget - ENVELOPE - (opts.reserved ?? 0) - (sendBase ? jsonBytes(base) : 0);
+  let items = 0;
+  const sizes = await tx.query(
+    `select seq, octet_length(payload) as n from placement.chain_records where council_id = $1 and seq > $2 and seq <= $3 order by seq`,
+    [id, at.seq, head.seq]
+  );
+  let lastSeq = at.seq;
+  for (const r of sizes.rows) {
+    const n = Number(r.n) + RECORD_OVERHEAD;
+    if (items > 0 && n > left) break;
+    left -= n;
+    items++;
+    lastSeq = Number(r.seq);
+  }
+  const chainComplete = lastSeq >= head.seq;
+  const chain = lastSeq > at.seq ? (await tx.query(
+    `select seq, prev_hash, row_hash, payload from placement.chain_records where council_id = $1 and seq > $2 and seq <= $3 order by seq`,
+    [id, at.seq, lastSeq]
+  )).rows.map((r) => ({ seq: Number(r.seq), prevHash: r.prev_hash, rowHash: r.row_hash, snapshot: JSON.parse(r.payload) })) : [];
+  let searches = [];
+  let searchesComplete = true;
+  if (chainComplete) {
+    const floor = await tx.query(`select ord from placement.searches where council_id = $1 order by ord desc offset $2 limit 1`, [
+      id,
+      RECENT_SEARCHES - 1
+    ]);
+    const after = Math.max(at.searches, floor.rows[0] ? Number(floor.rows[0].ord) - 1 : 0);
+    const rows = await tx.query(
+      `select ord, octet_length(body::text) as n from placement.searches where council_id = $1 and ord > $2 order by ord`,
+      [id, after]
+    );
+    let last = after;
+    for (const r of rows.rows) {
+      const n = Number(r.n) + SEARCH_OVERHEAD;
+      if (items > 0 && n > left) break;
+      left -= n;
+      items++;
+      last = Number(r.ord);
+    }
+    searchesComplete = rows.rows.length === 0 || last >= Number(rows.rows[rows.rows.length - 1].ord);
+    if (last > after) {
+      const bodies = await tx.query(
+        `select ord, body::text as body from placement.searches where council_id = $1 and ord > $2 and ord <= $3 order by ord`,
+        [id, after, last]
+      );
+      searches = bodies.rows.map((r) => ({ ord: Number(r.ord), search: JSON.parse(r.body) }));
+    }
+  }
+  return {
+    revision: opts.revision ?? council.revision,
+    council: { id: council.id, name: council.name, synthetic: council.synthetic },
+    reset,
+    base: sendBase ? base : null,
+    baseHash,
+    head,
+    chain,
+    searches,
+    more: !chainComplete || !searchesComplete
+  };
 }
 
-// src/audit/chain.ts
-var GENESIS = "0".repeat(64);
-async function hashRow(seq, prevHash, snapshot) {
-  return sha256Hex(`${seq}|${prevHash}|${canonicalize(snapshot)}`);
+// server/config.ts
+function appUrlOf(env) {
+  const set = (env.APP_URL ?? "").trim().replace(/\/+$/, "");
+  if (/^https:\/\/[^/\s]+$/.test(set) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(set)) return set;
+  const prod = (env.VERCEL_PROJECT_PRODUCTION_URL ?? "").trim();
+  return prod ? `https://${prod}` : "https://placement.example (APP_URL is not set)";
 }
-async function appendRecord(chain, snapshot) {
-  const prev = chain[chain.length - 1];
-  const seq = prev ? prev.seq + 1 : 1;
-  const prevHash = prev ? prev.rowHash : GENESIS;
-  return { seq, prevHash, rowHash: await hashRow(seq, prevHash, snapshot), snapshot };
+var EMAIL = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/;
+function limit(env, name, fallback, max) {
+  const v = Number((env[name] ?? "").trim() || NaN);
+  return Number.isInteger(v) && v >= 1 && v <= max ? v : fallback;
+}
+function pageBytesOf(env) {
+  const v = Number((env.API_PAGE_BYTES ?? "").trim() || NaN);
+  return Number.isInteger(v) && v >= MIN_PAGE_BYTES && v <= DEFAULT_PAGE_BYTES ? v : DEFAULT_PAGE_BYTES;
+}
+function readConfig(env) {
+  const missing = [];
+  const databaseUrl = (env.DATABASE_URL ?? "").trim();
+  const supabaseUrl = (env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (!databaseUrl) missing.push("DATABASE_URL");
+  if (!supabaseUrl) missing.push("SUPABASE_URL");
+  if (supabaseUrl && !/^https?:\/\/[^/]+$/.test(supabaseUrl)) missing.push("SUPABASE_URL (not a plain https://\u2026 origin)");
+  if (supabaseUrl.startsWith("http://") && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(supabaseUrl)) missing.push("SUPABASE_URL (must be https)");
+  if (missing.length) return { ok: false, missing };
+  const deployed = env.VERCEL_ENV === "production" || env.VERCEL_ENV === "preview";
+  const idle = Number(env.HOSTED_IDLE_MINUTES ?? "30");
+  return {
+    ok: true,
+    config: {
+      databaseUrl,
+      supabaseUrl,
+      issuer: `${supabaseUrl}/auth/v1`,
+      audience: (env.SUPABASE_JWT_AUDIENCE ?? "authenticated").trim() || "authenticated",
+      jwksUrl: `${supabaseUrl}/auth/v1/.well-known/jwks.json`,
+      serviceRoleKey: (env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim() || null,
+      // Never honoured on a Vercel deployment, whatever the variable says.
+      allowNoMfa: !deployed && env.AUTH_ALLOW_NO_MFA === "1",
+      cronSecret: (env.CRON_SECRET ?? "").trim() || null,
+      idleMinutes: Number.isFinite(idle) && idle >= 5 && idle <= 240 ? Math.round(idle) : 30,
+      resendApiKey: (env.RESEND_API_KEY ?? "").trim() || null,
+      emailFrom: (env.REMINDER_EMAIL_FROM ?? "").trim() || null,
+      appUrl: appUrlOf(env),
+      resendUrl: !deployed && /^http:\/\/127\.0\.0\.1:\d+\/[\w/-]*$/.test((env.RESEND_API_URL ?? "").trim()) ? env.RESEND_API_URL.trim() : null,
+      rateLimits: {
+        memberPerMinute: limit(env, "RATE_LIMIT_MEMBER_PER_MINUTE", DEFAULT_LIMITS.memberPerMinute, 1e5),
+        addressPerMinute: limit(env, "RATE_LIMIT_ADDRESS_PER_MINUTE", DEFAULT_LIMITS.addressPerMinute, 1e5),
+        heavyPerMinute: limit(env, "RATE_LIMIT_HEAVY_PER_MINUTE", DEFAULT_LIMITS.heavyPerMinute, 1e5),
+        failedAuthPerMinute: limit(env, "RATE_LIMIT_FAILED_SIGNIN_PER_MINUTE", DEFAULT_LIMITS.failedAuthPerMinute, 1e5)
+      },
+      anchorEmailTo: (env.ANCHOR_EMAIL_TO ?? "").split(",").map((x) => x.trim()).filter((x) => EMAIL.test(x) && x.length <= 320).slice(0, 5),
+      pageBytes: deployed ? DEFAULT_PAGE_BYTES : pageBytesOf(env)
+    }
+  };
 }
 
 // src/engine/types.ts
@@ -4174,7 +4307,7 @@ function parsePropertiesCsv(text, nowIso, confirmedBy) {
       }
       return v;
     };
-    const whole = (n) => Number.isInteger(n);
+    const whole2 = (n) => Number.isInteger(n);
     const id = get("id");
     if (!id) problems.push("id is blank");
     else if (firstRowOf.has(id)) problems.push(`id ${id} is already used in row ${firstRowOf.get(id)}`);
@@ -4184,10 +4317,10 @@ function parsePropertiesCsv(text, nowIso, confirmedBy) {
     if (!get("brma")) problems.push("brma is blank");
     const lat = num("lat", "lat", (n) => Math.abs(n) <= 90, "a latitude between -90 and 90", true);
     const lng = num("lng", "lng", (n) => Math.abs(n) <= 180, "a longitude between -180 and 180", true);
-    const bedrooms = num("bedrooms", "bedrooms", (n) => whole(n) && n >= 0 && n <= 10, "a whole number from 0 to 10", true);
-    const maxOcc = num("max_occupants", "max_occupants", (n) => whole(n) && n >= 1 && n <= 30, "a whole number from 1 to 30");
-    const units = num("units", "units", (n) => whole(n) && n >= 1 && n <= MAX_UNITS, `a whole number from 1 to ${MAX_UNITS}`);
-    const floor = num("floor", "floor", (n) => whole(n) && n >= -2 && n <= 100, "a whole number from -2 to 100");
+    const bedrooms = num("bedrooms", "bedrooms", (n) => whole2(n) && n >= 0 && n <= 10, "a whole number from 0 to 10", true);
+    const maxOcc = num("max_occupants", "max_occupants", (n) => whole2(n) && n >= 1 && n <= 30, "a whole number from 1 to 30");
+    const units = num("units", "units", (n) => whole2(n) && n >= 1 && n <= MAX_UNITS, `a whole number from 1 to ${MAX_UNITS}`);
+    const floor = num("floor", "floor", (n) => whole2(n) && n >= -2 && n <= 100, "a whole number from -2 to 100");
     const nightly = num("nightly", "nightly charge", (n) => n > 0 && n <= 2e3, "more than \xA30 and at most \xA32,000", true);
     const weekly = num("household_weekly", "household_weekly", (n) => n >= 0 && n <= 2e3, "from \xA30 to \xA32,000");
     const unitType = get("unit_type") || "self_contained_nightly";
@@ -4960,8 +5093,8 @@ function validateMatrixRequest(x, nowMs) {
   return { ok: true, value: { origins, destinations } };
 }
 function parseMatrixResponse(x, req) {
-  const bad2 = (message) => ({ ok: false, code: "bad_response", message });
-  if (!x || typeof x !== "object") return bad2("The journey service did not return JSON");
+  const bad3 = (message) => ({ ok: false, code: "bad_response", message });
+  if (!x || typeof x !== "object") return bad3("The journey service did not return JSON");
   const o = x;
   if (o.ok === false) {
     const codes = [
@@ -4982,11 +5115,11 @@ function parseMatrixResponse(x, req) {
     const code = codes.includes(o.code) ? o.code : "bad_response";
     return { ok: false, code, message: typeof o.message === "string" ? o.message.slice(0, 300) : "" };
   }
-  if (o.ok !== true || o.source !== "traveltime" || typeof o.partial !== "boolean") return bad2("The journey service answered in an unknown form");
-  if (!Array.isArray(o.cells) || o.cells.length !== req.destinations.length) return bad2("The journey service answered for the wrong number of places");
+  if (o.ok !== true || o.source !== "traveltime" || typeof o.partial !== "boolean") return bad3("The journey service answered in an unknown form");
+  if (!Array.isArray(o.cells) || o.cells.length !== req.destinations.length) return bad3("The journey service answered for the wrong number of places");
   const cells = [];
   for (const row of o.cells) {
-    if (!Array.isArray(row) || row.length !== req.origins.length) return bad2("The journey service answered for the wrong number of properties");
+    if (!Array.isArray(row) || row.length !== req.origins.length) return bad3("The journey service answered for the wrong number of properties");
     const out = [];
     for (const c of row) {
       if (c === null) out.push(null);
@@ -4994,10 +5127,10 @@ function parseMatrixResponse(x, req) {
       else if (c && typeof c === "object") {
         const m = c.minutes;
         const km = c.km;
-        if (!isNum2(m) || !Number.isInteger(m) || m < 0 || m > CEILING_MINUTES) return bad2("A journey time was out of range");
-        if (km !== null && (!isNum2(km) || km < 0 || km > 1500)) return bad2("A distance was out of range");
+        if (!isNum2(m) || !Number.isInteger(m) || m < 0 || m > CEILING_MINUTES) return bad3("A journey time was out of range");
+        if (km !== null && (!isNum2(km) || km < 0 || km > 1500)) return bad3("A distance was out of range");
         out.push({ minutes: m, km });
-      } else return bad2("A journey answer was not understood");
+      } else return bad3("A journey answer was not understood");
     }
     cells.push(out);
   }
@@ -5035,36 +5168,36 @@ function buildRequests(m) {
 }
 var isNum3 = (x) => typeof x === "number" && Number.isFinite(x);
 function parseResponse(json3, sent, originCount) {
-  const bad2 = (message) => ({ ok: false, code: "bad_response", message });
-  if (!json3 || typeof json3 !== "object" || !Array.isArray(json3.results)) return bad2("No results list in the answer");
+  const bad3 = (message) => ({ ok: false, code: "bad_response", message });
+  if (!json3 || typeof json3 !== "object" || !Array.isArray(json3.results)) return bad3("No results list in the answer");
   const results = json3.results;
   const searchIds = new Set(sent.request.arrival_searches.map((s) => s.id));
   const rows = /* @__PURE__ */ new Map();
   let partial = false;
   const seen = /* @__PURE__ */ new Set();
   for (const r of results) {
-    if (!r || typeof r !== "object" || typeof r.search_id !== "string" || !searchIds.has(r.search_id)) return bad2("An answer for a search that was not asked");
-    if (seen.has(r.search_id)) return bad2("Two answers for one search");
+    if (!r || typeof r !== "object" || typeof r.search_id !== "string" || !searchIds.has(r.search_id)) return bad3("An answer for a search that was not asked");
+    if (seen.has(r.search_id)) return bad3("Two answers for one search");
     seen.add(r.search_id);
-    if (!Array.isArray(r.locations) || !Array.isArray(r.unreachable)) return bad2("An answer without locations and unreachable lists");
+    if (!Array.isArray(r.locations) || !Array.isArray(r.unreachable)) return bad3("An answer without locations and unreachable lists");
     const row = new Array(originCount).fill(null);
     const filled = /* @__PURE__ */ new Set();
     for (const loc of r.locations) {
       const i = typeof loc?.id === "string" && /^o\d+$/.test(loc.id) ? Number(loc.id.slice(1)) : -1;
-      if (i < 0 || i >= originCount) return bad2("An answer for a place that was not asked");
-      if (filled.has(i)) return bad2("Two answers for one journey");
+      if (i < 0 || i >= originCount) return bad3("An answer for a place that was not asked");
+      if (filled.has(i)) return bad3("Two answers for one journey");
       const props = Array.isArray(loc.properties) ? loc.properties[0] : void 0;
       const t2 = props?.travel_time;
-      if (!isNum3(t2) || !Number.isInteger(t2) || t2 < 0 || t2 > TRAVEL_TIME_CEILING_S) return bad2("A journey time is missing or out of range");
+      if (!isNum3(t2) || !Number.isInteger(t2) || t2 < 0 || t2 > TRAVEL_TIME_CEILING_S) return bad3("A journey time is missing or out of range");
       const d = props?.distance;
-      if (d !== void 0 && (!isNum3(d) || d < 0)) return bad2("A distance is not a number");
+      if (d !== void 0 && (!isNum3(d) || d < 0)) return bad3("A distance is not a number");
       row[i] = { minutes: Math.round(t2 / 60), km: d === void 0 ? null : Math.round(d / 100) / 10 };
       filled.add(i);
     }
     for (const id of r.unreachable) {
       const i = typeof id === "string" && /^o\d+$/.test(id) ? Number(id.slice(1)) : -1;
-      if (i < 0 || i >= originCount) return bad2("An unreachable place that was not asked");
-      if (filled.has(i)) return bad2("A journey both reachable and unreachable");
+      if (i < 0 || i >= originCount) return bad3("An unreachable place that was not asked");
+      if (filled.has(i)) return bad3("A journey both reachable and unreachable");
       row[i] = { noRoute: true };
       filled.add(i);
     }
@@ -5893,20 +6026,20 @@ async function remindersFor(tx, councilId, userId, limit2 = 100) {
 }
 
 // server/routes.ts
-function bad(message) {
+function bad2(message) {
   throw new ApiError(400, "bad_request", message);
 }
-var obj = (v, name) => v && typeof v === "object" && !Array.isArray(v) ? v : bad(`${name} must be an object.`);
-var str = (v, name, max = 1e4) => typeof v === "string" && v.length <= max ? v : bad(`${name} must be text of at most ${max} characters.`);
-var int = (v, name) => Number.isInteger(v) && v > 0 && v < 2 ** 31 ? v : bad(`${name} must be a record number.`);
+var obj = (v, name) => v && typeof v === "object" && !Array.isArray(v) ? v : bad2(`${name} must be an object.`);
+var str = (v, name, max = 1e4) => typeof v === "string" && v.length <= max ? v : bad2(`${name} must be text of at most ${max} characters.`);
+var int = (v, name) => Number.isInteger(v) && v > 0 && v < 2 ** 31 ? v : bad2(`${name} must be a record number.`);
 var optInt = (v, name) => v === void 0 || v === null ? void 0 : int(v, name);
-var strings = (v, name, max = 500) => Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length <= 200) ? v : bad(`${name} must be a list of ids.`);
-var importMode = (input) => input.mode === "replace" ? "replace" : input.mode === "add" ? "add" : bad("mode must be add or replace.");
-var role2 = (v) => typeof v === "string" && ROLES.includes(v) ? v : bad("Choose a role from the list.");
+var strings = (v, name, max = 500) => Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length <= 200) ? v : bad2(`${name} must be a list of ids.`);
+var importMode = (input) => input.mode === "replace" ? "replace" : input.mode === "add" ? "add" : bad2("mode must be add or replace.");
+var role2 = (v) => typeof v === "string" && ROLES.includes(v) ? v : bad2("Choose a role from the list.");
 function reviewLog(v) {
   const r = obj(v, "review");
   const at = str(r.resultsOpenedAt, "review.resultsOpenedAt", 40);
-  if (Number.isNaN(Date.parse(at))) bad("review.resultsOpenedAt must be a time.");
+  if (Number.isNaN(Date.parse(at))) bad2("review.resultsOpenedAt must be a time.");
   return { resultsOpenedAt: at, propertiesOpened: strings(r.propertiesOpened, "review.propertiesOpened"), comparisonOpened: r.comparisonOpened === true };
 }
 function household(v, ctx) {
@@ -5953,7 +6086,7 @@ var ROUTES = {
     light: true,
     run: async (rc) => ({ result: { emailConfigured: rc.emailConfigured, reminders: await remindersFor(rc.tx, rc.council.id, rc.me.userId) } })
   },
-  /** The council's state, unless the browser already holds this revision. */
+  /** What the browser lacks of the council's state, one page at a time (server/sync.ts); "unchanged" if it holds this revision. */
   state: { method: "GET", permission: null, write: false, run: async () => ({}) },
   search: {
     method: "POST",
@@ -6216,9 +6349,9 @@ var ROUTES = {
     staffChange: true,
     run: async (rc, input) => {
       const email = str(input.email, "email", 320).trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) bad("Enter an email address like name@council.gov.uk.");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) bad2("Enter an email address like name@council.gov.uk.");
       const name = str(input.name, "name", 200).trim();
-      if (!name) bad("Enter their name.");
+      if (!name) bad2("Enter their name.");
       const team = str(input.team ?? "", "team", 200).trim();
       const r = role2(input.role);
       const existing = await rc.tx.query(`select 1 from placement.members where council_id = $1 and lower(email) = $2`, [rc.council.id, email]);
@@ -6250,7 +6383,7 @@ var ROUTES = {
       if (userId === rc.me.userId) throw new ApiError(400, "refused", "You cannot change your own access. Ask another administrator.");
       const newRole = input.role === void 0 ? target.role : role2(input.role);
       const active = input.active === void 0 ? target.active : input.active === true;
-      if (newRole === target.role && active === target.active) bad("Nothing to change.");
+      if (newRole === target.role && active === target.active) bad2("Nothing to change.");
       await rc.tx.query(`update placement.members set role = $3, active = $4, updated_at = now() where council_id = $1 and user_id = $2`, [
         rc.council.id,
         userId,
@@ -6434,9 +6567,6 @@ async function readBody(req) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new ApiError(400, "bad_request", "The request must be a JSON object.");
   return v;
 }
-function stateView(council, revision, data) {
-  return { revision, council: { id: council.id, name: council.name, synthetic: council.synthetic }, data };
-}
 async function handleApi(req, deps) {
   const started = Date.now();
   const url = new URL(req.url, "http://local");
@@ -6522,6 +6652,7 @@ async function handleApi(req, deps) {
     const body = route.method === "POST" ? await readBody(req) : {};
     basis = Number.isInteger(body.basis) ? body.basis : null;
     const input = route.method === "POST" ? body.input && typeof body.input === "object" ? body.input : {} : {};
+    const have = route.write ? parseCursor(body.have) : op === "state" ? cursorFromQuery(url.searchParams) : null;
     const out = await asCaller(deps.db, { claims: verified.claims, write: route.write }, async (tx) => {
       const me = await memberRow(tx, verified.userId);
       if (!me && verified.aal !== "aal2") throw new AuthError("mfa_required", "Finish signing in with your authenticator app code.");
@@ -6550,8 +6681,7 @@ async function handleApi(req, deps) {
       if (op === "state") {
         const known = Number(url.searchParams.get("known") ?? "-1");
         if (known === council.revision) return { status: 200, payload: { ok: true, unchanged: true, revision: council.revision } };
-        const data2 = await loadCouncil(tx, council);
-        return { status: 200, payload: { ok: true, state: stateView(council, council.revision, data2) } };
+        return { status: 200, payload: { ok: true, sync: await pageFor(tx, council, have, { budget: deps.config.pageBytes }) } };
       }
       const now = deps.now().toISOString();
       const ctx = { user, now, today: ukDate(now), liveData: !council.synthetic || void 0, hosted: true };
@@ -6571,8 +6701,10 @@ async function handleApi(req, deps) {
       if (!route.write || !result.data) return { status: 200, payload: { ok: true, result: result.result ?? null } };
       after = { councilId: council.id, name: council.name, data: result.data, now };
       await persistChange(tx, council.id, me.userId, data, result.data, { staffChange: route.staffChange, supplierChange: route.supplierChange });
-      const revision = council.revision + 1;
-      return { status: 200, payload: { ok: true, result: result.result ?? null, state: stateView(council, revision, result.data) } };
+      const changed = await councilRow(tx, council.id);
+      const out2 = result.result ?? null;
+      const sync = await pageFor(tx, changed, have, { budget: deps.config.pageBytes, reserved: jsonBytes(out2) });
+      return { status: 200, payload: { ok: true, result: out2, sync } };
     });
     const committed = after;
     if (committed) {

@@ -9,23 +9,58 @@ import type { StaffUser } from '../engine/types'
 import { AppContext, type AppApi, type MyReminders } from '../store/app'
 import { cmdImportHousehold, openCases } from '../store/commands'
 import type { ImportPreview } from '../engine/referenceImport'
-import { activeRulesetOf, type AppData, type ReviewLog } from '../store/data'
+import { activeRulesetOf, type ReviewLog } from '../store/data'
 import { SignedOutError, type ApiClient, type StaleFlag } from './api'
+import { catchUp, cursorOf, cursorQuery, type CatchUpOptions, type FetchPage, type Held, type SyncPage } from './sync'
 
 // The hosted store: the same AppApi as the demo store (src/store/app.tsx),
 // with every change and every read going through the API. The browser keeps
 // a copy of its council's state to draw screens from, refreshed on focus,
-// every 15 seconds and after every command (each command's answer carries the
-// new state). Tasks, placements and occupancy are worked out from it by the
-// same pure functions as the demo.
+// every 15 seconds and after every command. Each answer carries only what
+// this copy lacks, a page at a time (src/hosted/sync.ts); the copy on screen
+// is replaced only once the new one is complete and links to it. Tasks,
+// placements and occupancy are worked out from it by the same pure functions
+// as the demo.
 
-export interface HostedState {
-  revision: number
-  council: { id: string; name: string; synthetic: boolean }
-  data: AppData
-}
+/** The browser's complete copy of its council's state. */
+export type HostedState = Held
 
 export const REFRESH_MS = 15_000
+
+/** How far a load has got, for the loading state. */
+export interface LoadProgress {
+  records: number
+  of: number
+  searches: number
+  pages: number
+  /** Asked by the server to slow down: seconds until the next page */
+  waiting?: number
+}
+
+/**
+ * Pages of the council's state for a cursor. A "too many requests" answer is
+ * waited out (Retry-After) and asked again, a few times: a long catch-up is
+ * slowed by the request limits, never let round them.
+ */
+export function statePages(api: ApiClient, onWait?: (seconds: number) => void): FetchPage {
+  return async cursor => {
+    for (let tries = 0; ; tries++) {
+      try {
+        return (await api.call<{ ok: true; sync: SyncPage }>('state', { method: 'GET', query: cursorQuery(cursor) })).sync
+      } catch (e) {
+        const wait = (e as StaleFlag).retryAfter
+        if (!wait || tries >= 10) throw e
+        onWait?.(wait)
+        await new Promise(resolve => setTimeout(resolve, wait * 1000))
+      }
+    }
+  }
+}
+
+/** Load the council's whole state from nothing (sign-in), a page at a time. */
+export function loadState(api: ApiClient, onProgress?: (p: LoadProgress) => void, onWait?: (seconds: number) => void): Promise<HostedState> {
+  return catchUp(null, statePages(api, onWait), { onProgress })
+}
 
 type Send = <R>(op: string, input: unknown, permission: Action) => Promise<{ result: R; state: HostedState }>
 const SendCtx = createContext<{ send: Send; api: ApiClient } | null>(null)
@@ -39,7 +74,7 @@ export function useHosted(): { send: Send; api: ApiClient } {
 interface Reply<R = unknown> {
   ok: true
   result: R
-  state?: HostedState
+  sync?: SyncPage
 }
 
 export function HostedAppProvider({
@@ -66,25 +101,44 @@ export function HostedAppProvider({
   stateRef.current = state
   const askedAbout = useRef(new Set<string>())
 
+  // One exchange with the server at a time (a refresh, a command and its follow-up pages), so each starts from the copy
+  // the last one left; a command never goes out while the copy is being completed.
+  const queue = useRef<Promise<unknown>>(Promise.resolve())
+  const exclusive = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.current.then(fn, fn)
+    queue.current = run.catch(() => undefined)
+    return run
+  }, [])
+
   const accept = useCallback((next: HostedState | undefined) => {
-    if (next && next.revision >= stateRef.current.revision) setState(next)
+    if (next && next.complete && next.revision >= stateRef.current.revision) {
+      stateRef.current = next
+      setState(next)
+    }
     setNow(new Date().toISOString())
   }, [])
 
-  const refresh = useCallback(async () => {
-    try {
-      const r = await api.call<{ ok: true; unchanged?: boolean; state?: HostedState }>('state', {
-        method: 'GET',
-        query: { known: String(stateRef.current.revision) },
-      })
-      if (r.state) accept(r.state)
-      else setNow(new Date().toISOString())
-    } catch (e) {
-      if (e instanceof SignedOutError) onSignedOut(e)
-      // Otherwise keep what is on screen; the next refresh tries again.
-    }
-  }, [api, accept, onSignedOut])
+  /** Complete the copy from a first page, asking for more until there is none. */
+  const follow = useCallback((first: SyncPage, opts: CatchUpOptions = {}) => catchUp(stateRef.current, statePages(api), { ...opts, first }), [api])
 
+  const refresh = useCallback(
+    () =>
+      exclusive(async () => {
+        try {
+          const held = stateRef.current
+          const r = await api.call<{ ok: true; unchanged?: boolean; sync?: SyncPage }>('state', {
+            method: 'GET',
+            query: { known: String(held.revision), ...cursorQuery(cursorOf(held)) },
+          })
+          if (r.sync) accept(await follow(r.sync))
+          else setNow(new Date().toISOString())
+        } catch (e) {
+          if (e instanceof SignedOutError) onSignedOut(e)
+          // Otherwise keep what is on screen; the next refresh tries again.
+        }
+      }),
+    [api, accept, follow, exclusive, onSignedOut],
+  )
   // Stay in step with other officers: on focus, when the tab becomes visible, and every 15 seconds.
   useEffect(() => {
     const id = window.setInterval(refresh, REFRESH_MS)
@@ -98,20 +152,35 @@ export function HostedAppProvider({
     }
   }, [refresh])
 
-  /** Send a command built on the state this screen shows. A refusal because the facts moved on reloads the state too. */
+  /**
+   * Send a command built on the state this screen shows, saying what this copy holds; the answer brings what it lacks
+   * (its own new records included). A refusal because the facts moved on reloads the state too.
+   */
   const send = useCallback(
-    async <R,>(op: string, input: unknown, permission: Action): Promise<{ result: R; state: HostedState }> => {
-      try {
-        const r = await api.call<Reply<R>>(op, { input, basis: stateRef.current.revision, permission })
-        accept(r.state)
-        return { result: r.result, state: r.state ?? stateRef.current }
-      } catch (e) {
-        if (e instanceof SignedOutError) onSignedOut(e)
-        else if ((e as StaleFlag).stale) void refresh()
-        throw e
-      }
-    },
-    [api, accept, onSignedOut, refresh],
+    <R,>(op: string, input: unknown, permission: Action): Promise<{ result: R; state: HostedState }> =>
+      exclusive(async () => {
+        const held = stateRef.current
+        let r: Reply<R>
+        try {
+          r = await api.call<Reply<R>>(op, { input, basis: held.revision, permission, have: cursorOf(held) })
+        } catch (e) {
+          if (e instanceof SignedOutError) onSignedOut(e)
+          else if ((e as StaleFlag).stale) void refresh()
+          throw e
+        }
+        if (!r.sync) return { result: r.result, state: held }
+        let next: HostedState
+        try {
+          next = await follow(r.sync)
+        } catch (e) {
+          if (e instanceof SignedOutError) onSignedOut(e)
+          void refresh()
+          throw new Error('Your change was saved, but this screen could not load it. Reload the page to see it.')
+        }
+        accept(next)
+        return { result: r.result, state: next }
+      }),
+    [api, accept, follow, exclusive, onSignedOut, refresh],
   )
 
   const data = state.data

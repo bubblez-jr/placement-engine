@@ -8,7 +8,7 @@ import { Shell } from '../Shell'
 import { Icon, Logo } from '../ui/icons'
 import { apiClient, SignedOutError } from './api'
 import { accessToken, ARRIVED_BY, auth, stageOf, type Stage } from './auth'
-import { HostedAppProvider, type HostedState } from './store'
+import { HostedAppProvider, loadState, type HostedState, type LoadProgress } from './store'
 import { StaffAdmin } from './StaffAdmin'
 
 // Hosted mode's root: sign-in with email and password, then a code from an
@@ -327,6 +327,7 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
   const api = useMemo(() => apiClient(accessToken), [])
   const [me, setMe] = useState<Signed | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [progress, setProgress] = useState<LoadProgress | null>(null)
   const [startAt, setStartAt] = useState<Route | undefined>()
   const page = useRef<Route | null>(null)
   const userId = useRef<string | null>(null)
@@ -343,6 +344,7 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
   const signedOut = useCallback((e: SignedOutError) => onSignOut(e.message), [onSignOut])
   const load = useCallback(async () => {
     setError(null)
+    setProgress(null)
     try {
       const s = await api.call<{
         user: StaffUser
@@ -351,10 +353,11 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
         idleMinutes: number
         emailReminders?: { configured: boolean }
       }>('session', { method: 'GET' })
-      const st = await api.call<{ state: HostedState }>('state', { method: 'GET' })
+      // A council with a long history arrives in several parts; nothing is shown, and nothing can be done, until all of it is here.
+      const state = await loadState(api, setProgress, waiting => setProgress(p => ({ records: 0, of: 0, searches: 0, pages: 0, ...p, waiting })))
       userId.current = s.user.id
       setStartAt(takePage(window.sessionStorage, s.user.id))
-      setMe({ user: s.user, email: s.email, council: s.council, idleMinutes: s.idleMinutes, emailReminders: !!s.emailReminders?.configured, state: st.state })
+      setMe({ user: s.user, email: s.email, council: s.council, idleMinutes: s.idleMinutes, emailReminders: !!s.emailReminders?.configured, state })
     } catch (e) {
       if (e instanceof SignedOutError) signedOut(e)
       else setError((e as Error).message)
@@ -420,7 +423,7 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
         </div>
       </Frame>
     )
-  if (!me || !session) return <div className="p-8 text-muted">Loading your council’s data…</div>
+  if (!me || !session) return <Loading progress={progress} />
   return (
     <SessionContext.Provider value={session}>
       {signOutAt !== null && <IdleWarning at={signOutAt} onStay={() => ((last.current = Date.now()), setSignOutAt(null))} />}
@@ -430,6 +433,43 @@ function SignedIn({ onSignOut: endSession }: { onSignOut: (notice?: string) => v
         </NavProvider>
       </HostedAppProvider>
     </SessionContext.Provider>
+  )
+}
+
+/** While the council's records arrive: how many so far, honestly; nothing can be done until all of them are here. */
+function Loading({ progress }: { progress: LoadProgress | null }) {
+  const of = progress?.of ?? 0
+  const records = Math.min(progress?.records ?? 0, of)
+  const share = of > 0 ? Math.round((records / of) * 100) : 0
+  const label =
+    progress?.waiting !== undefined
+      ? `The service asked for a short pause. Carrying on in ${progress.waiting} seconds.`
+      : !progress
+        ? 'Connecting…'
+        : records < of
+          ? `${records.toLocaleString('en-GB')} of ${of.toLocaleString('en-GB')} sealed records loaded`
+          : `All ${of.toLocaleString('en-GB')} sealed records loaded. Loading recent searches…`
+  return (
+    <Frame
+      title="Loading your council’s records"
+      intro="Your council’s sealed records arrive in parts. You can start work once all of them are here, so that every screen shows the full picture."
+    >
+      <div id="loading-state" className="panel grid gap-3 p-4 sm:p-5">
+        <div
+          role="progressbar"
+          aria-labelledby="loading-label"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={share}
+          className="h-2.5 overflow-hidden rounded-full border border-rule bg-sunken"
+        >
+          <div className="h-full bg-accent transition-[width]" style={{ width: `${share}%` }} />
+        </div>
+        <p id="loading-label" role="status" aria-live="polite" className="text-sm">
+          {label}
+        </p>
+      </div>
+    </Frame>
   )
 }
 

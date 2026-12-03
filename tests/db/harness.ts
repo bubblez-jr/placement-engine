@@ -94,6 +94,8 @@ export interface CallOptions {
   raw?: boolean
   /** The cursor to send (a command's `have`, or the state query) */
   have?: Cursor
+  /** A smaller page budget for this call (as API_PAGE_BYTES does on a local run) */
+  pageBytes?: number
 }
 
 export interface Harness {
@@ -192,7 +194,7 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
               ? JSON.stringify({ input, ...(o.basis !== undefined ? { basis: o.basis } : {}), ...(o.have ? { have: o.have } : {}) })
               : undefined,
         })
-        const res = await handleApi(req, deps)
+        const res = await handleApi(req, o.pageBytes ? { ...deps, config: { ...deps.config, pageBytes: o.pageBytes } } : deps)
         const text = await res.text()
         const body = JSON.parse(text)
         return { status: res.status, body, text, pages: [{ status: res.status, bytes: Buffer.byteLength(text), sync: body.sync }] }
@@ -205,7 +207,7 @@ export async function harness(opts: { poolSize?: number; config?: Partial<Hosted
       const held = await catchUp(
         null,
         async c => {
-          const r = await once('state', {}, { method: 'GET', have: c })
+          const r = await once('state', {}, { method: 'GET', have: c, pageBytes: o.pageBytes })
           if (r.status !== 200) throw new Error(`state page refused: ${r.text.slice(0, 300)}`)
           pages.push(...r.pages!)
           texts += r.text
