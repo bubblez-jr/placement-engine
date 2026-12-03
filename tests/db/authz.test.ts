@@ -143,14 +143,7 @@ describe('the scheduled jobs: their own secret, and nothing else', () => {
   it('each job refuses no secret, a wrong one, a near miss, a member’s session and the wrong method', async () => {
     for (const op of CRON_OPS) {
       const before = await h.owner.query(`select count(*)::int as n from placement.chain_anchors`)
-      for (const auth of [
-        null,
-        'Bearer ',
-        'Bearer wrong',
-        'bearer test-cron-secret',
-        'Bearer test-cron-secretX',
-        'test-cron-secret',
-      ]) {
+      for (const auth of [null, 'Bearer ', 'Bearer wrong', 'bearer test-cron-secret', 'Bearer test-cron-secretX', 'test-cron-secret']) {
         const r = await cron(op, auth)
         expect(r.status, `${op} with ${JSON.stringify(auth)}`).toBe(401)
         expect(r.body.code).toBe('invalid_token')

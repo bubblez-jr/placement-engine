@@ -120,7 +120,9 @@ describe('the Resend sender', () => {
     expect(await at(429)).toMatchObject({ ok: false, code: 'rate_limited' })
     // A 400 or 422 is the recipient's only when the answer says so; otherwise it is retried, never taken as final.
     expect(await at(422)).toMatchObject({ ok: false, code: 'request_refused' })
-    expect(await at(422, { name: 'validation_error', message: 'Invalid `to` field. The email address needs to follow the `email@example.com` format.' })).toMatchObject({
+    expect(
+      await at(422, { name: 'validation_error', message: 'Invalid `to` field. The email address needs to follow the `email@example.com` format.' }),
+    ).toMatchObject({
       ok: false,
       code: 'address_refused',
     })

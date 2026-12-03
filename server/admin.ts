@@ -21,6 +21,8 @@ export interface NewCouncil {
   properties?: Property[]
   suppliers?: Supplier[]
   now?: string
+  /** The council's own mailbox for its daily anchor (a copy of its record fingerprint outside the database) */
+  anchorEmail?: string | null
 }
 
 export async function createCouncil(owner: pg.ClientBase, c: NewCouncil): Promise<{ id: string; policyVersion: string }> {
@@ -36,6 +38,7 @@ export async function createCouncil(owner: pg.ClientBase, c: NewCouncil): Promis
       [c.name, c.synthetic ?? true, rs.version, `inventory ${now.slice(0, 16).replace('T', ' ')} (set-up)`],
     )
     const id = r.rows[0].id
+    if (c.anchorEmail) await owner.query(`update placement.councils set anchor_email = $2 where id = $1`, [id, c.anchorEmail])
     await owner.query(`insert into placement.policy_versions (council_id, version, hash, body) values ($1, $2, $3, $4)`, [
       id,
       rs.version,

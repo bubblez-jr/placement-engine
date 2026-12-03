@@ -27,7 +27,8 @@
     "backup:verify": "node scripts/backup-verify.mjs",
     "council:create": "node scripts/create-council.mjs",
     "hosted:local": "node scripts/hosted-local.mjs",
-    "council:load": "node scripts/load-council-data.mjs"
+    "council:load": "node scripts/load-council-data.mjs",
+    "anchor:check": "node scripts/anchor-check.mjs"
   },
   "dependencies": {
     "@react-pdf/renderer": "4.9.0",

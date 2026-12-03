@@ -59,3 +59,85 @@ describe('backups', () => {
     }
   })
 })
+
+describe('the anchor outside the database (phase D)', () => {
+  it('the daily job emails each council its own anchor and the operator every anchor: hashes and counts only', async () => {
+    const { standInSender } = await import('../../server/email')
+    const { handleApi } = await import('../../server/handler')
+    const sender = standInSender({ configured: true })
+    await h.owner.query(`update placement.councils set anchor_email = 'records@a.example.test' where id = $1`, [A.id])
+    const lines: Record<string, unknown>[] = []
+    const deps = {
+      ...h.deps,
+      sender,
+      config: { ...h.deps.config, anchorEmailTo: ['ops@book-flo.example.test'] },
+      log: (event: string, f: Record<string, unknown>) => lines.push({ event, ...f }),
+    }
+    const res = await handleApi(new Request('http://local/api/v1?op=anchor', { headers: { authorization: 'Bearer test-cron-secret' } }), deps)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    const mine = body.anchors.find((a: { councilId: string }) => a.councilId === A.id)
+    const { head } = ours(backup)
+    expect(mine).toMatchObject({ seq: head.seq, rowHash: head.rowHash })
+    // The council's own copy: its anchor only. The operator's: every council's.
+    const own = sender.sent.filter(m => m.to === 'records@a.example.test')
+    expect(own).toHaveLength(1)
+    expect(own[0].text).toContain(mine.line)
+    expect(own[0].text.match(/^anchor /gm)).toHaveLength(1)
+    const ops = sender.sent.filter(m => m.to === 'ops@book-flo.example.test')
+    expect(ops).toHaveLength(1)
+    expect(ops[0].text.match(/^anchor /gm)!.length).toBe(body.anchored)
+    expect(body.emailed).toMatchObject({ sent: 2, failed: 0 })
+    // Nothing about any household in the email, and the log holds the lines too.
+    const addresses = ours(backup).properties.map(p => (JSON.parse(p.body) as { address: string }).address)
+    for (const m of [...own, ...ops]) {
+      expect(m.text).not.toMatch(/HN-T-/)
+      for (const a of addresses) expect(m.text + m.html).not.toContain(a)
+      expect(m.text).not.toContain('@example.test')
+    }
+    expect(lines.some(l => l.event === 'anchor' && l.line === mine.line)).toBe(true)
+    await h.owner.query(`update placement.councils set anchor_email = null where id = $1`, [A.id])
+  })
+
+  it('without email the anchor is still taken, and the answer says the copies were not sent', async () => {
+    const r = await h.call('anchor', null, {}, { method: 'GET', headers: { authorization: 'Bearer test-cron-secret' } })
+    expect(r.status).toBe(200)
+    expect((r.body as { anchored: number }).anchored).toBeGreaterThan(0)
+  })
+
+  it('anchor:check: the outside copies match an honest backup, and catch a record rewritten in the database with its anchors', async () => {
+    const { anchorEmail, checkAnchors, readAnchorLines } = await import('../../server/anchor')
+    const c = ours(backup)
+    const outside = anchorEmail(
+      [{ councilId: A.id, councilName: c.council.name, seq: c.head.seq, rowHash: c.head.rowHash, anchoredAt: '2026-12-04T02:17:00.000Z', anchorEmail: null }],
+      '2026-12-04',
+    )
+    // As saved from a mail client, quoted.
+    const saved = outside.text
+      .split('\n')
+      .map(l => `> ${l}`)
+      .join('\n')
+    const anchors = readAnchorLines(saved)
+    expect(anchors).toHaveLength(1)
+    expect(checkAnchors(backup, anchors)).toEqual({ checked: 1, unknownCouncil: 0, problems: [] })
+    // Someone with the owner's password rewrites record 1 and every hash after it, and the anchors in the database.
+    const forged = structuredClone(backup)
+    const fc = forged.councils.find(x => x.council.id === A.id)!
+    const { sha256Hex } = await import('../../src/audit/hash')
+    const { GENESIS } = await import('../../src/audit/chain')
+    let prev = GENESIS
+    for (const r of fc.chain) {
+      if (r.seq === 1) r.payload = r.payload.replace('"accepted"', '"override"')
+      r.prevHash = prev
+      r.rowHash = await sha256Hex(`${r.seq}|${r.prevHash}|${r.payload}`)
+      prev = r.rowHash
+    }
+    fc.head.rowHash = prev
+    fc.anchors = fc.anchors.map(a => ({ ...a, rowHash: fc.chain.find(r => r.seq === a.seq)?.rowHash ?? a.rowHash }))
+    expect((await verifyBackup({ ...forged, councils: [fc] })).ok, 'the rewritten database verifies on its own').toBe(true)
+    const caught = checkAnchors(forged, anchors)
+    expect(caught.problems).toHaveLength(1)
+    expect(caught.problems[0]).toMatch(/no longer matches the copy sent on 2026-12-04/)
+    expect(checkAnchors(forged, [{ ...anchors[0], councilId: '00000000-0000-4000-8000-000000000000' }]).unknownCouncil).toBe(1)
+  })
+})

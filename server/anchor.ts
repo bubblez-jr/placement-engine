@@ -127,3 +127,41 @@ export async function mailAnchors(anchors: Anchor[], operatorTo: string[], sende
   }
   return out
 }
+
+export interface AnchorCheck {
+  /** Anchors checked against a council in the backup */
+  checked: number
+  /** Anchors naming a council the backup does not hold */
+  unknownCouncil: number
+  problems: string[]
+}
+
+/**
+ * Compare anchors kept outside the database (from the emails, the scheduler's
+ * answers or the log) with a backup file: each must name a record that is in
+ * that council's chain with the same hash. A record changed, removed or
+ * re-sealed after its anchor left the database fails here, even if whoever
+ * changed it also changed the anchors in the database. Run verifyBackup too:
+ * this checks the outside copies, that checks the chain itself.
+ */
+export function checkAnchors(
+  b: { councils: { council: { id: string; name: string }; chain: { seq: number; rowHash: string }[] }[] },
+  anchors: { councilId: string; seq: number; rowHash: string; anchoredAt: string }[],
+): AnchorCheck {
+  const out: AnchorCheck = { checked: 0, unknownCouncil: 0, problems: [] }
+  const byCouncil = new Map(b.councils.map(c => [c.council.id, c]))
+  for (const a of anchors) {
+    const c = byCouncil.get(a.councilId)
+    if (!c) {
+      out.unknownCouncil++
+      continue
+    }
+    out.checked++
+    if (a.seq === 0) continue
+    const r = c.chain.find(x => x.seq === a.seq)
+    if (!r) out.problems.push(`${c.council.name}: record ${a.seq}, anchored ${a.anchoredAt}, is missing from the backup.`)
+    else if (r.rowHash !== a.rowHash)
+      out.problems.push(`${c.council.name}: record ${a.seq} no longer matches the copy sent on ${a.anchoredAt}: records were changed after it was anchored.`)
+  }
+  return out
+}
